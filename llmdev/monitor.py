@@ -209,7 +209,10 @@ def render(task_id, root=None):
     if t.get("summary"):
         out.append("-- worker summary: " + t["summary"][:300])
     if t.get("status") not in ACTIVE:
-        out.append(f"== ended: {t.get('status')}   patch: {(t.get('artifacts') or {}).get('patch')}")
+        patch = "none" if t.get("patch_available") is False else (t.get("artifacts") or {}).get("patch")
+        out.append(f"== ended: {t.get('status')}   patch: {patch}")
+        if t.get("reason"):
+            out.append(f"   {t.get('failure_code') or t.get('failure_phase') or 'reason'}   {t['reason']}")
     return "\n".join(out), t.get("status") in ACTIVE
 
 

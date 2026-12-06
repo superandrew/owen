@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from llmdev import engine, config, harnesses, store
-from llmdev.process import execute, Limited
+from llmdev.process import Cancelled, ExplorationLimit, execute, Limited
 
 class EngineTests(unittest.TestCase):
     def setUp(self):
@@ -97,6 +97,127 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(r["status"],"failed")
         self.assertFalse(r["checks_passed"])
 
+    def test_patch_required_by_default_even_with_green_checks(self):
+        task = self.submit(checks=["true"])
+        result = engine.work(task["id"], self.state)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["failure_code"], "no_changes")
+        self.assertTrue(result["checks_passed"])
+        self.assertFalse(result["patch_available"])
+        with self.assertRaises(ValueError):
+            engine.review(task["id"], "approve", "No patch to review", self.state)
+        cli = config.ROOT / "bin/llm-dev"
+        reply = subprocess.run([str(cli), "--state", str(self.state), "status", task["id"]],
+                               capture_output=True, text=True, timeout=10)
+        self.assertEqual(reply.returncode, 1, reply.stdout + reply.stderr)
+        status = json.loads(reply.stdout)
+        self.assertEqual(status["failure_code"], "no_changes")
+        self.assertFalse(status["patch_available"])
+
+    def test_verification_only_task_can_complete_without_patch(self):
+        with self.assertRaisesRegex(ValueError, "allow_empty must be a boolean"):
+            self.submit(allow_empty="true")
+        task = self.submit(checks=["true"], allow_empty=True)
+        result = engine.work(task["id"], self.state)
+        self.assertEqual(result["status"], "awaiting_review")
+        self.assertTrue(result["empty_diff"])
+        self.assertFalse(result["patch_available"])
+
+    def test_opencode_vision_rejection_explains_the_failure(self):
+        task = self.submit(checks=["true"])
+        folder = engine.task_dir(task["id"], self.state)
+        profile = store.read(folder / "profile.json")
+        store.atomic(folder / "profile.json", dict(profile, harness="opencode"))
+
+        def worker(profile, prompt, folder, cancel):
+            error = {"type": "provider.invalid-request",
+                     "message": "image input is not supported: this model is serving without vision",
+                     "status": 400}
+            (folder / "worker.log").write_text(json.dumps({"type": "error", "error": error}) + "\n")
+            return 0, {"availability": "unavailable"}
+
+        with patch("llmdev.engine.runtimes.start", return_value=None), patch("llmdev.engine.harnesses.identity", return_value={}):
+            result = self.work(task, worker)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["failure_code"], "vision_unavailable")
+        self.assertFalse(result["patch_available"])
+        self.assertEqual(result["checks"], [])
+
+    def test_text_profile_uses_opencode_read_permissions(self):
+        profile = {"harness": "opencode", "model_spec": {"model": "fixture", "name": "Fixture", "ctx": 4096,
+                   "args": ["--language-only"]}, "base_url": "http://127.0.0.1:1/v1", "timeout_s": 10,
+                   "max_output_tokens": 1024}
+        cmd, env = harnesses.command(profile, "Goal", self.root, opencode_version="opencode v2.2.5")
+        rules = json.loads(env["OPENCODE_CONFIG_CONTENT"])["permissions"]
+        self.assertIn({"action": "read", "resource": "*.jpg", "effect": "deny"}, rules)
+        self.assertIn({"action": "read", "resource": "*.Jpg", "effect": "deny"}, rules)
+        self.assertIn("accepts text only", cmd[-1])
+        _, env = harnesses.command(profile, "Goal", self.root, opencode_version="1.2.0")
+        self.assertEqual(json.loads(env["OPENCODE_CONFIG_CONTENT"])["permission"]["read"]["*.jpg"], "deny")
+        profile["model_spec"]["args"] = []
+        _, env = harnesses.command(profile, "Goal", self.root, opencode_version="2.2.5")
+        self.assertNotIn("permissions", json.loads(env["OPENCODE_CONFIG_CONTENT"]))
+
+    def test_exploration_guard_needs_time_tool_calls_and_no_patch(self):
+        log = self.root / "worker.log"
+        completed = {"type": "tool_use", "part": {"tool": "read", "state": {"status": "completed"}}}
+        write_events = lambda count: log.write_text((json.dumps(completed) + "\n") * count)
+        guard = harnesses.exploration_guard(log, 480, lambda: False)
+        write_events(18)
+        guard(479)
+        write_events(17)
+        guard(480)
+        write_events(18)
+        with self.assertRaises(ExplorationLimit):
+            guard(482)
+        with_patch = harnesses.exploration_guard(log, 480, lambda: True)
+        with_patch(480)
+        with_patch(960)
+
+    def test_exploration_limit_is_reported_with_partial_usage(self):
+        task = self.submit()
+        folder = engine.task_dir(task["id"], self.state)
+        profile = store.read(folder / "profile.json")
+        store.atomic(folder / "profile.json", dict(profile, harness="opencode"))
+
+        def worker(profile, prompt, folder, cancel):
+            event = {"type": "step_finish", "part": {"type": "step-finish",
+                     "tokens": {"input": 41, "output": 5}}}
+            (folder / "worker.log").write_text(json.dumps(event) + "\n")
+            raise ExplorationLimit("No workspace changes")
+
+        with patch("llmdev.engine.runtimes.start", return_value=None), patch("llmdev.engine.harnesses.identity", return_value={}):
+            result = self.work(task, worker)
+        self.assertEqual(result["failure_code"], "exploration_limit")
+        self.assertEqual(result["failure_phase"], "running")
+        self.assertFalse(result["patch_available"])
+        self.assertEqual(result["usage"]["observed_input_tokens"], 41)
+        self.assertIn("duration_s", result["attempts"][0])
+
+    def test_setup_failure_has_log_and_worker_does_not_start(self):
+        def worker(*args):
+            self.fail("Setup failed before invoking the worker")
+
+        result = self.work(self.submit(setup=["printf 'missing verifier\\n'; exit 3"]), worker)
+        self.assertEqual(result["failure_code"], "setup_failed")
+        self.assertEqual(result["failure_phase"], "preparing")
+        self.assertEqual(result["attempts"], [])
+        self.assertEqual(Path(result["artifacts"]["setup_logs"][0]).read_text(), "missing verifier\n")
+
+    def test_running_opencode_worker_stops_at_exploration_limit(self):
+        task = self.submit()
+        folder = engine.task_dir(task["id"], self.state)
+        profile = store.read(folder / "profile.json")
+        store.atomic(folder / "profile.json", dict(profile, harness="opencode", exploration_timeout_s=1))
+        event = {"type": "tool_use", "part": {"tool": "read", "state": {"status": "completed"}}}
+        fixture = f"import time; print({json.dumps(event)!r} + '\\n' + ({json.dumps(event)!r} + '\\n') * 17, flush=True); time.sleep(20)"
+        with patch("llmdev.engine.runtimes.start", return_value=None), \
+                patch("llmdev.engine.harnesses.identity", return_value={}), \
+                patch("llmdev.engine.harnesses.command", return_value=([sys.executable, "-c", fixture], {})):
+            result = engine.work(task["id"], self.state)
+        self.assertEqual(result["failure_code"], "exploration_limit")
+        self.assertLess(result["attempts"][0]["duration_s"], 8)
+
     def test_questions_are_returned(self):
         def worker(p,prompt,f,c):
             (f/"worker.log").write_text('LLMDEV_RESULT {"summary":"Requirement unclear","questions":["Which behavior is intended?"]}\n')
@@ -110,6 +231,24 @@ class EngineTests(unittest.TestCase):
         t=self.submit();engine.cancel(t["id"],self.state)
         r=self.work(t)
         self.assertEqual(r["status"],"cancelled")
+        self.assertFalse(r["patch_available"])
+
+    def test_status_accepts_a_live_worker_outside_process_permissions(self):
+        task = self.submit()
+        store.update(engine.task_dir(task["id"], self.state), status="waiting_for_resource", worker_pid=1234)
+        with patch("llmdev.engine.os.kill", side_effect=PermissionError):
+            self.assertEqual(engine.status(task["id"], self.state)["status"], "waiting_for_resource")
+
+    def test_cancel_during_worker_reports_the_partial_patch(self):
+        def worker(profile, prompt, folder, cancel):
+            (folder / "workspace/module.py").write_text("value = 7\n")
+            raise Cancelled("Task cancelled")
+
+        result = self.work(self.submit(), worker)
+        self.assertEqual(result["status"], "cancelled")
+        self.assertTrue(result["patch_available"])
+        self.assertEqual(result["changed_paths"], ["module.py"])
+        self.assertEqual(result["failure_phase"], "running")
 
     def test_worker_failure_keeps_artifacts(self):
         def worker(p,prompt,f,c):
@@ -119,6 +258,19 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(r["status"],"failed")
         self.assertEqual(r["attempts"][0]["status"],"interrupted")
         self.assertIn("partial work",Path(r["artifacts"]["patch"]).read_text())
+
+    def test_timeout_during_checks_exports_latest_patch(self):
+        self.profile.write_text(self.profile.read_text().replace("timeout_s=10", "timeout_s=2"))
+        task = self.submit(checks=["printf 'value = 3\\n' > module.py && exec sleep 10"])
+        result = self.work(task)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["failure_code"], "timeout_with_patch")
+        self.assertTrue(result["patch_available"])
+        self.assertIsNone(result["checks_passed"])
+        self.assertIn("+value = 3", Path(result["artifacts"]["patch"]).read_text())
+        with self.assertRaises(ValueError):
+            engine.apply(task["id"], self.state)
+        self.assertEqual((self.repo / "module.py").read_text(), "value = 1\n")
 
     def test_git_failure_is_error(self):
         with self.assertRaises(RuntimeError):engine.git(self.root,"status")
@@ -200,7 +352,9 @@ class EngineTests(unittest.TestCase):
         before=engine.git(self.repo, "status", "--porcelain")
         engine.configure_project(self.repo, ["true"])
         self.assertEqual(engine.git(self.repo, "status", "--porcelain"), before)
-        self.assertNotIn("llm-dev", "\n".join(p.name for p in self.repo.iterdir()))
+        names = "\n".join(p.name for p in self.repo.iterdir())
+        self.assertNotIn("llm-dev", names)
+        self.assertNotIn("owen", names)
         task=engine.submit(self.repo,{"goal":"A goal without internals"},profile_file=self.profile,
                            root=self.state,background=False)
         self.assertEqual(self.work(task)["status"],"awaiting_review")

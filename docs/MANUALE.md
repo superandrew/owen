@@ -1,9 +1,9 @@
-# LLM Dev in cinque minuti
+# Owen in cinque minuti
 
 [Read in English](GUIDE.md)
 
 Vuoi aggiungere un pulsante a un’app, correggere un errore o verificare una scena WebGL.
-Puoi chiedere a Claude Code o a Codex di affidare una parte del lavoro a LLM Dev.
+Puoi chiedere a Claude Code o a Codex di affidare una parte del lavoro a Owen.
 Il Mac esegue il lavoro in una copia del progetto. Tu e l’assistente potete vedere
 le modifiche prima che entrino nel progetto vero.
 
@@ -13,20 +13,20 @@ le modifiche prima che entrino nel progetto vero.
 |---|---|
 | **Tu** | Decidi cosa vuoi ottenere e quali comportamenti ti aspetti. |
 | **Il supervisor** (Claude Code o Codex) | Trasforma la richiesta in un compito chiaro. Quando arriva il risultato, controlla il codice e i test. |
-| **LLM Dev** | Prepara la copia del progetto, avvia il worker locale, esegue i controlli concordati e restituisce una patch. |
+| **Owen** | Prepara la copia del progetto, avvia il worker locale, esegue i controlli concordati e restituisce una patch. |
 | **Il worker locale** | Legge il progetto e decide come scrivere il codice e i test. |
 | **Il lab** | Prova nuove combinazioni di strumenti e modelli su compiti confrontabili. Può proporre un nuovo profilo. |
 
 Una **patch** è l’elenco delle modifiche proposte: quali file cambiano e quali righe
 vengono aggiunte o tolte. Il progetto conserva le sue normali istruzioni di sviluppo.
-È il supervisor a sapere come chiamare LLM Dev.
+È il supervisor a sapere come chiamare Owen.
 
 ## Il primo compito
 
 Immagina che un’app mostri una pagina bianca quando una ricerca non trova risultati.
 Puoi dire all’assistente:
 
-> Affida a LLM Dev questa modifica. Quando la ricerca restituisce zero risultati,
+> Affida a Owen questa modifica. Quando la ricerca restituisce zero risultati,
 > mostra «Nessun risultato». Se la ricerca trova qualcosa, la lista deve funzionare
 > come prima. Chiedi al worker di coprire entrambi i casi con i test. Fammi vedere la
 > patch e le verifiche prima di applicarla.
@@ -40,7 +40,7 @@ Il percorso è questo:
 
 1. Il supervisor sceglie il repository, cioè la cartella del progetto gestita da Git.
    Il progetto deve avere almeno un commit e il suo contenuto deve corrispondere a
-   quel commit. LLM Dev prepara la copia da quella versione.
+   quel commit. Owen prepara la copia da quella versione.
 2. Il supervisor invia obiettivo, contesto essenziale, vincoli e controlli da eseguire.
    Il comando restituisce un ID per ritrovare quel lavoro.
 3. Il worker scrive la modifica e i test nella copia. Il motore esegue i controlli
@@ -52,16 +52,18 @@ Il percorso è questo:
 ### Dal terminale
 
 Se usi Claude o Codex, puoi lasciare a loro questi passaggi. Se vuoi seguire il lavoro
-tu stesso, il comando installato è `llm-dev`:
+tu stesso, il comando installato è `owen`. Il vecchio comando `llm-dev` resta un alias
+compatibile e condivide gli stessi file di configurazione, i task salvati, il profilo attivo
+e la coda GPU:
 
 | Comando | Quando usarlo |
 |---|---|
-| `llm-dev contract` | Per sapere quali richieste e risultati supporta la versione che stai usando. |
-| `llm-dev doctor` | Per controllare gli strumenti disponibili e il profilo attivo. |
-| `llm-dev submit --repo PERCORSO --request FILE.json` | Per avviare un lavoro in background e ricevere l’ID. |
-| `llm-dev list` o `llm-dev watch ID` | Per vedere i lavori o seguire quello che ti interessa. |
-| `llm-dev status ID` o `llm-dev wait ID` | Per leggere lo stato o aspettare la fine. |
-| `llm-dev cancel ID` | Per chiedere di fermare quel lavoro, anche se sta ancora aspettando. |
+| `owen contract` | Per sapere quali richieste e risultati supporta la versione che stai usando. |
+| `owen doctor` | Per controllare gli strumenti disponibili e il profilo attivo. |
+| `owen submit --repo PERCORSO --request FILE.json` | Per avviare un lavoro in background e ricevere l’ID. |
+| `owen list` o `owen watch ID` | Per vedere i lavori o seguire quello che ti interessa. |
+| `owen status ID` o `owen wait ID` | Per leggere lo stato o aspettare la fine. |
+| `owen cancel ID` | Per chiedere di fermare quel lavoro, anche se sta ancora aspettando. |
 
 `FILE.json` contiene la richiesta. Puoi tenerlo fuori dal repository. Ecco un esempio
 per un progetto Python con test nella cartella `tests`. Usa il comando di test del
@@ -88,13 +90,13 @@ Leggi lo stato così:
   decidi se riformulare la richiesta o intervenire direttamente.
 
 Quando la patch è stata verificata, il supervisor può registrare la review con
-`llm-dev review ID --decision approve --note "Motivo dell’approvazione"` e applicarla
-con `llm-dev apply ID`. Sostituisci sempre `ID` con quello del compito che hai seguito.
+`owen review ID --decision approve --note "Motivo dell’approvazione"` e applicarla
+con `owen apply ID`. Sostituisci sempre `ID` con quello del compito che hai seguito.
 
 ## Se il Mac sta già facendo un render
 
 Un render crea immagini o fotogrammi. Usa spesso la GPU, lo stesso componente del
-Mac che aiuta a far girare il modello. Se il render è gestito da LLM Dev, il motore
+Mac che aiuta a far girare il modello. Se il render è gestito da Owen, il motore
 gli assegna lo stesso slot usato dai task e dai benchmark. Chi lancia il lavoro
 può seguire lo stato senza gestire il lock.
 
@@ -102,7 +104,7 @@ La versione con la coda ordinata fa così: se un render è già partito, continu
 Quando finisce, i lavori ordinari e i render ancora in attesa partono in ordine
 di arrivo. Un test del lab in attesa passa dopo di loro. Un test già partito
 mantiene il proprio slot. Controlla alla voce `scheduling.order` di
-`llm-dev contract` quale regola usa il binario installato.
+`owen contract` quale regola usa il binario installato.
 
 Un programma aperto direttamente sul Mac può usare la GPU per conto suo. Se accade
 durante una prova, il lab deve tenere conto dell’interferenza e cercare una finestra
@@ -110,7 +112,7 @@ tranquilla per ripeterla.
 
 ## Il lab è per chi prova strumenti nuovi
 
-Nel lavoro di tutti i giorni basta il profilo impostato in LLM Dev. Il profilo
+Nel lavoro di tutti i giorni basta il profilo impostato in Owen. Il profilo
 mette insieme il **modello** che genera il testo, il **runtime** che fa girare il
 modello e l’**harness**, cioè il programma che consente al worker di leggere file,
 scrivere codice e usare il terminale.
@@ -128,4 +130,4 @@ fino a una patch accettata. Una proposta del lab diventa il profilo di tutti i g
 solo dopo una decisione esplicita.
 
 Per l’uso avanzato, vedi il [contratto completo](CONTRACT.md). La guida alle prove
-è nel README del repository separato `llm-dev-lab`.
+è nel README di Owen Lab, nel repository separato `llm-dev-lab`.

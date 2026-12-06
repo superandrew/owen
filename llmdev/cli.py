@@ -7,9 +7,12 @@ import time
 from . import config, engine, harnesses, monitor, store, resources
 
 
-HELP = """llm-dev: local engine that carries out software tasks and returns a patch for review
+HELP = """Owen: local engine that carries out software tasks and returns a patch for review
 
-usage: llm-dev <command> [options]        llm-dev <command> -h for its options
+usage: owen <command> [options]           owen <command> -h for its options
+
+The older llm-dev command remains a compatibility alias and shares exactly the
+same configuration, saved tasks, active profile and GPU queue.
 
 Follow the work
   list                tasks, newest last
@@ -45,7 +48,7 @@ def main(argv=None):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(HELP, end="")
         return 0
-    p = argparse.ArgumentParser(prog="llm-dev", description="Local software execution engine")
+    p = argparse.ArgumentParser(prog="owen", description="Owen: local software execution engine")
     p.add_argument("--state", help="Separate task/artifact directory")
     sub = p.add_subparsers(dest="action", required=True)
     for name in ("run", "submit"):
@@ -91,7 +94,7 @@ def main(argv=None):
     q.add_argument("candidate")
     q = sub.add_parser("rollback")
     if not argv[0].startswith("-") and argv[0] not in sub.choices:
-        print(f"llm-dev: unknown command '{argv[0]}'. Run llm-dev alone to see the commands.", file=sys.stderr)
+        print(f"owen: unknown command '{argv[0]}'. Run owen alone to see the commands.", file=sys.stderr)
         return 2
     args = p.parse_args(argv)
     try:
@@ -146,6 +149,7 @@ def main(argv=None):
                                   "acceptance": "observable outcomes, not implementation",
                                   "context": "optional background needed to understand the task",
                                   "checks": "nonempty command list, or configured outside the project via configure-project",
+                                  "allow_empty": "optional boolean for verification-only tasks; defaults to false",
                                   "setup": "optional explicit project setup commands",
                                   "allowed_paths": "optional repository-relative patterns",
                                   "protected_paths": "additional repository-relative patterns to protect; agent instructions are already protected"},
@@ -157,11 +161,26 @@ def main(argv=None):
                           "follow": "Use status or wait with the task ID returned by submit"
                       },
                       "questions": "Returned as needs_input with specific questions when reported by the worker",
+                      "failure_codes": {
+                          "no_changes": "The task required a patch and produced none",
+                          "setup_failed": "A project setup command failed before model execution; see artifacts.setup_logs",
+                          "exploration_limit": "OpenCode exhausted the exploration budget without changes",
+                          "vision_unavailable": "The active model rejected image input",
+                          "timeout": "Execution time exceeded without a confirmed patch",
+                          "timeout_with_patch": "Execution time exceeded; inspect artifacts.patch and revalidate before use"
+                      },
+                      "diagnostics": {
+                          "queue_s": "Seconds waiting for the shared execution slot",
+                          "failure_phase": "Engine phase when a failure or cancellation was recorded",
+                          "patch_available": "Whether a nonempty patch was confirmed"
+                      },
                       "guarantees": ["source unchanged until explicit apply", "frozen inputs",
                                      "passing checks does not mean approved", "unknown consumption is null"],
                       "configuration": "One installed default; no model, harness or engine knowledge is required"}
         elif args.action == "doctor":
-            result = {"executables": harnesses.installed(), "profile": config.resolve(),
+            profile = config.resolve()
+            result = {"executables": harnesses.installed(), "profile": profile,
+                      "input_capabilities": {"text": True, "images": False if harnesses.text_only(profile) else None},
                       "state": str(config.state_root()), "isolation": "git workspace and clean worker configuration; not an OS sandbox"}
         elif args.action == "profiles":
             result = config.resolve()
@@ -175,7 +194,7 @@ def main(argv=None):
         if isinstance(result, dict) and "status" in result and args.action != "_work":
             visible = {"schema","id","status","goal","source_repo","base_commit","created_at","updated_at",
                        "finished_at","finalized","result_status","summary","questions","report_available","checks_passed","empty_diff",
-                       "reason","changed_paths","forbidden_paths","worker_committed","artifacts","checks",
+                       "reason","failure_code","failure_phase","queue_s","patch_available","changed_paths","forbidden_paths","worker_committed","artifacts","checks",
                        "usage","supervisor_usage","attempts","memory","machine_before","machine_after","server_reused","native_metrics","execution_s","approved","review_note","applied",
                        "apply_note","savings","engine_version","engine_build","wait_timed_out"}
             result = {k:v for k,v in result.items() if k in visible}

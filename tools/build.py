@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Build a standalone standard-library zip application, without docs, tests or lab data."""
+"""Build a standalone standard-library zip application, without docs, tests or lab data.
+
+The default artifact is dist/owen, the primary Owen command."""
 from pathlib import Path
 import shutil
 import sys
@@ -7,7 +9,7 @@ import tempfile
 import zipapp
 
 root = Path(__file__).resolve().parent.parent
-target = Path(sys.argv[1] if len(sys.argv) > 1 else root / "dist/llm-dev").resolve()
+target = Path(sys.argv[1] if len(sys.argv) > 1 else root / "dist/owen").resolve()
 target.parent.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory() as temp:
     app = Path(temp)

@@ -9,7 +9,7 @@ import time
 import uuid
 
 from . import config, frontier, harnesses, runtimes, store, resources, queue, __version__
-from .process import execute, Cancelled, Limited, stop_group
+from .process import execute, Cancelled, ExplorationLimit, TimedOut, stop_group
 
 TERMINAL = {"needs_input", "awaiting_review", "approved", "rejected", "failed", "cancelled"}
 SCHEMA = 1
@@ -26,7 +26,8 @@ def git(repo, *args):
 def validate(request):
     if not isinstance(request, dict) or not isinstance(request.get("goal"), str) or not request["goal"].strip():
         raise ValueError("Request needs a nonempty goal")
-    unknown = set(request) - {"goal", "acceptance", "checks", "setup", "allowed_paths", "protected_paths", "context"}
+    unknown = set(request) - {"goal", "acceptance", "checks", "setup", "allowed_paths", "protected_paths", "context",
+                              "allow_empty"}
     if unknown:
         raise ValueError("Unknown request fields: " + ", ".join(sorted(unknown)))
     checks = request.get("checks")
@@ -39,6 +40,8 @@ def validate(request):
         request[field] = paths
     if not isinstance(request.get("acceptance", ""), str):
         raise ValueError("acceptance must be text")
+    if not isinstance(request.get("allow_empty", False), bool):
+        raise ValueError("allow_empty must be a boolean")
     mandatory = ["AGENTS.md", "**/AGENTS.md", "CLAUDE.md", "**/CLAUDE.md",
                  ".claude/*", "**/.claude/*", ".codex/*", "**/.codex/*",
                  ".agents/*", "**/.agents/*", ".cursor/*", "**/.cursor/*"]
@@ -139,10 +142,10 @@ def submit(repo, request, profile=None, profile_file=None, root=None, background
 def prompt_for(request):
     return ("Complete the software task described below. Read this repository and its instructions. "
             "Choose and implement the solution and meaningful tests yourself. "
-            "Do not submit llm-dev tasks recursively, commit, change Git configuration, weaken existing checks, "
+            "Do not submit Owen tasks recursively, commit, change Git configuration, weaken existing checks, "
             "or edit protected paths. Work only in this workspace. Do not install or update global tools "
             "or download model weights; keep any task dependencies project-local. "
-            "If a necessary requirement or global prerequisite is missing, "
+            "If a necessary requirement or prerequisite for verification is missing, "
             "stop and state the specific question in your final response. "
             "End the final response with one line starting LLMDEV_RESULT followed by a JSON object "
             "with summary (text) and questions (list of text). This is reporting metadata, not source code. "
@@ -154,9 +157,16 @@ def collect(folder, base):
     workspace = folder / "workspace"
     git(workspace, "add", "-N", "--all", "--", ".")
     diff = git(workspace, "diff", "--binary", base, "--", ".")
-    (folder / "diff.patch").write_bytes(diff)
     paths = git(workspace, "diff", "--name-only", "-z", base, "--", ".").decode().split("\0")
-    return [s for s in paths if s], git(workspace, "rev-parse", "HEAD").decode().strip()
+    head = git(workspace, "rev-parse", "HEAD").decode().strip()
+    (folder / "diff.patch").write_bytes(diff)
+    return [s for s in paths if s], head
+
+
+def forbidden_paths(changed, request):
+    return [p for p in changed if
+            not any(fnmatch.fnmatchcase(p, pat) for pat in request["allowed_paths"]) or
+            any(fnmatch.fnmatchcase(p, pat) for pat in request["protected_paths"])]
 
 
 def machine_snapshot():
@@ -197,7 +207,6 @@ def work(task_id, root=None, run_harness=None):
 def _work(task_id, root=None, run_harness=None):
     root = Path(root or config.state_root()).resolve()
     folder = task_dir(task_id, root)
-    run_harness = run_harness or harnesses.run
     with store.lock(folder / "task.lock"):
         meta = store.read(folder / "task.json")
         if meta["status"] in TERMINAL:
@@ -212,6 +221,8 @@ def _work(task_id, root=None, run_harness=None):
         owner = None
         old_token = os.environ.get("LLMDEV_RESOURCE_TOKEN")
         old_lock = os.environ.get("LLMDEV_RESOURCE_LOCK")
+        waiting_since = time.monotonic()
+        started = None
         try:
             store.update(folder, status="waiting_for_resource", worker_pid=os.getpid())
             resource = resources.path()
@@ -219,20 +230,28 @@ def _work(task_id, root=None, run_harness=None):
             owner = resources.claim(meta["goal"][:100])
             os.environ["LLMDEV_RESOURCE_TOKEN"] = owner["token"]
             os.environ["LLMDEV_RESOURCE_LOCK"] = str(resource)
-            store.update(folder, status="preparing")
+            store.update(folder, status="preparing", queue_s=round(time.monotonic()-waiting_since, 3))
             workspace = folder / "workspace"
             git(folder, "clone", "--quiet", "--no-local", "--no-hardlinks",
                 meta["source_repo"], str(workspace))
             git(workspace, "checkout", "--quiet", "--detach", meta["base_commit"])
             home = folder / "worker-home"
             home.mkdir(exist_ok=True)
+            setup_logs = []
             for i, setup in enumerate(request["setup"]):
+                logfile = folder / f"setup-{i}.log"
+                setup_logs.append(str(logfile))
+                store.update(folder, artifacts=dict(meta["artifacts"], setup_logs=setup_logs))
                 rc = execute(["/bin/sh", "-c", setup], str(workspace), harnesses.environment(home),
-                             folder / f"setup-{i}.log", min(300, profile["timeout_s"]), cancel,
+                             logfile, min(300, profile["timeout_s"]), cancel,
                              profile["max_log_bytes"])
                 if rc:
-                    raise RuntimeError("Project setup failed; see setup log")
-            store.update(folder, tool_identity=harnesses.identity(profile, folder), status="starting_model")
+                    return store.update(folder, status="failed", failure_code="setup_failed",
+                                        failure_phase="preparing", reason=f"Project setup step {i + 1} exited with code {rc}",
+                                        finished_at=store.stamp())
+            identity = harnesses.identity(profile, folder)
+            opencode_version = identity.get("tools", {}).get("opencode", {}).get("version")
+            store.update(folder, tool_identity=identity, status="starting_model")
             proc = runtimes.start(profile, folder, cancel)
             store.update(folder, server_reused=proc is None, machine_before=machine_snapshot())
             for attempt in range(1, profile["max_attempts"] + 1):
@@ -245,13 +264,30 @@ def _work(task_id, root=None, run_harness=None):
                 attempts = meta["attempts"] + [{"attempt": attempt, "status": "running", "started_at": store.stamp(),
                                                "usage": {"availability": "unavailable"}}]
                 store.update(folder, attempts=attempts)
-                code, usage = run_harness(profile, prompt_for(request), folder, cancel)
+                (folder / "worker.log").unlink(missing_ok=True)
+                prompt = prompt_for(request)
+                if run_harness is None:
+                    def has_changes():
+                        return bool(git(workspace, "status", "--porcelain", "--untracked-files=all").strip())
+
+                    code, usage = harnesses.run(profile, prompt, folder, cancel,
+                                                has_changes=None if request.get("allow_empty") else has_changes,
+                                                opencode_version=opencode_version)
+                else:
+                    code, usage = run_harness(profile, prompt, folder, cancel)
                 changed, head = collect(folder, meta["base_commit"])
-                forbidden = [p for p in changed if
-                             not any(fnmatch.fnmatchcase(p, pat) for pat in request["allowed_paths"]) or
-                             any(fnmatch.fnmatchcase(p, pat) for pat in request["protected_paths"])]
+                forbidden = forbidden_paths(changed, request)
                 final = final_response(folder)
                 store.update(folder, **final)
+                if harnesses.vision_rejected(profile, folder / "worker.log"):
+                    attempts[-1].update(status="finished", harness_returncode=code, usage=usage,
+                                        duration_s=round(time.monotonic()-started, 3), checks_passed=None)
+                    return store.update(folder, status="failed", failure_code="vision_unavailable",
+                                        failure_phase="running",
+                                        reason="The current model rejected image input. Use a text description or a vision-capable profile.",
+                                        attempts=attempts, usage=total_usage(attempts), checks=[], checks_passed=None,
+                                        changed_paths=changed, forbidden_paths=forbidden, worker_committed=head != meta["base_commit"],
+                                        empty_diff=not changed, patch_available=bool(changed), finished_at=store.stamp())
                 if final.get("questions"):
                     row = {"attempt": attempt, "status": "needs_input", "harness_returncode": code,
                            "duration_s": round(time.monotonic()-started, 3), "usage": usage,
@@ -260,56 +296,86 @@ def _work(task_id, root=None, run_harness=None):
                     attempts = current["attempts"][:-1] + [row]
                     return store.update(folder, status="needs_input", attempts=attempts,
                                         usage=total_usage(attempts), changed_paths=changed,
-                                        forbidden_paths=forbidden, finished_at=store.stamp())
+                                        forbidden_paths=forbidden, empty_diff=not changed, patch_available=bool(changed),
+                                        finished_at=store.stamp())
                 checks = []
-                store.update(folder, status="checking")
+                attempts[-1].update(harness_returncode=code, usage=usage)
+                store.update(folder, status="checking", attempts=attempts, usage=total_usage(attempts), checks=checks)
                 for i, check in enumerate(request["checks"]):
                     logfile = folder / f"check-{attempt}-{i}.log"
                     remaining = profile["timeout_s"] - (time.monotonic() - started)
                     if remaining <= 0:
-                        raise Limited("Attempt wall time budget exceeded")
+                        raise TimedOut("Attempt wall time budget exceeded")
                     rc = execute(["/bin/sh", "-c", check], str(workspace), harnesses.environment(folder / "worker-home"),
                                  logfile, min(300, remaining), cancel, profile["max_log_bytes"])
                     checks.append({"command": check, "returncode": rc, "log": str(logfile)})
+                    store.update(folder, checks=checks)
                 # Checks can change files as well.
                 changed, head = collect(folder, meta["base_commit"])
-                forbidden = [p for p in changed if
-                             not any(fnmatch.fnmatchcase(p, pat) for pat in request["allowed_paths"]) or
-                             any(fnmatch.fnmatchcase(p, pat) for pat in request["protected_paths"])]
+                forbidden = forbidden_paths(changed, request)
                 valid = not forbidden and head == meta["base_commit"] and all(c["returncode"] == 0 for c in checks)
                 row = {"attempt": attempt, "harness_returncode": code, "duration_s": round(time.monotonic()-started, 3),
                        "usage": usage, "checks_passed": valid}
                 meta = store.read(folder / "task.json")
                 attempts = meta["attempts"][:-1] + [dict(row, status="finished")]
                 store.update(folder, attempts=attempts, usage=total_usage(attempts), checks=checks,
-                             changed_paths=changed, forbidden_paths=forbidden, worker_committed=head != meta["base_commit"])
+                             changed_paths=changed, forbidden_paths=forbidden, worker_committed=head != meta["base_commit"],
+                             empty_diff=not changed, patch_available=bool(changed))
                 store.event(folder, "attempt_finished", **row)
                 final = final_response(folder)
                 store.update(folder, **final)
                 if final.get("questions"):
                     return store.update(folder, status="needs_input", finished_at=store.stamp())
+                if (not changed and not request.get("allow_empty", False) and head == meta["base_commit"]
+                        and (valid or code or attempt == profile["max_attempts"])):
+                    return store.update(folder, status="failed", checks_passed=valid, failure_code="no_changes",
+                                        failure_phase="checking",
+                                        reason="No changes produced for a task that requires a patch",
+                                        finished_at=store.stamp())
                 if valid:
-                    return store.update(folder, status="awaiting_review", checks_passed=True,
-                                        empty_diff=not bool(changed), finished_at=store.stamp())
+                    return store.update(folder, status="awaiting_review", checks_passed=True, finished_at=store.stamp())
                 if code or forbidden or head != meta["base_commit"]:
                     break
                 # Retry only on validation failure, with the original goal, no dictated solution.
                 request = dict(request, previous_check_failures=[c["command"] for c in checks if c["returncode"]])
             return store.update(folder, status="failed", checks_passed=False, reason="acceptance_or_policy_failed",
                                 finished_at=store.stamp())
-        except Cancelled as exc:
-            latest = store.read(folder / "task.json")
-            attempts = latest.get("attempts", [])
-            if attempts and attempts[-1].get("status") == "running":
-                attempts[-1].update(status="cancelled", usage={"availability": "unavailable"})
-            return store.update(folder, status="cancelled", attempts=attempts, usage=total_usage(attempts),
-                                reason=str(exc), finished_at=store.stamp())
         except Exception as exc:
             latest = store.read(folder / "task.json")
             attempts = latest.get("attempts", [])
+            cancelled = isinstance(exc, Cancelled)
+            details = {"failure_phase": latest["status"]}
             if attempts and attempts[-1].get("status") == "running":
-                attempts[-1].update(status="interrupted", error=str(exc), usage={"availability": "unavailable"})
-            return store.update(folder, status="failed", reason=str(exc), attempts=attempts, finished_at=store.stamp())
+                usage = attempts[-1]["usage"]
+                if usage["availability"] == "unavailable":
+                    try:
+                        usage = harnesses.observed_usage(profile, folder, interrupted=True)
+                    except (OSError, ValueError, TypeError):
+                        pass
+                attempts[-1].update(status="cancelled" if cancelled else "interrupted", error=str(exc),
+                                    usage=usage, duration_s=round(time.monotonic()-started, 3))
+            if isinstance(exc, TimedOut):
+                details["failure_code"] = "timeout"
+            elif isinstance(exc, ExplorationLimit):
+                details["failure_code"] = "exploration_limit"
+            if cancelled or "failure_code" in details:
+                details.update(patch_available=None, empty_diff=None, checks_passed=None)
+                if (folder / "workspace").exists():
+                    try:
+                        changed, head = collect(folder, meta["base_commit"])
+                    except (OSError, RuntimeError, subprocess.SubprocessError, UnicodeError):
+                        pass
+                    else:
+                        details.update(changed_paths=changed, patch_available=bool(changed), empty_diff=not changed,
+                                       forbidden_paths=forbidden_paths(changed, request),
+                                       worker_committed=head != meta["base_commit"])
+                        if changed and isinstance(exc, TimedOut):
+                            details["failure_code"] = "timeout_with_patch"
+                elif latest["status"] == "waiting_for_resource":
+                    details.update(queue_s=round(time.monotonic()-waiting_since, 3), patch_available=False,
+                                   empty_diff=True, changed_paths=[])
+            return store.update(folder, status="cancelled" if cancelled else "failed", reason=str(exc),
+                                attempts=attempts, usage=total_usage(attempts), finished_at=store.stamp(), **details)
         finally:
             if proc is not None:
                 stop_group(proc)
@@ -374,6 +440,8 @@ def status(task_id, root=None):
             os.kill(meta["worker_pid"], 0)
         except ProcessLookupError:
             return dict(meta, status="interrupted", reason="Worker is no longer running")
+        except PermissionError:
+            pass
         if meta["status"] in TERMINAL:
             return dict(meta, status="finalizing", result_status=meta["status"])
     return meta

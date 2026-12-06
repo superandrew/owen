@@ -3,7 +3,11 @@
 from pathlib import Path
 import os
 import sys
-entry = str(Path.home() / ".local/bin/llm-dev")
+bindir = Path.home() / ".local/bin"
+entry = next((str(bindir / name) for name in ("owen", "llm-dev") if (bindir / name).is_file()), None)
+if entry is None:
+    raise SystemExit("Install Owen first (the owen or legacy llm-dev command); "
+                     "then use: gpu status | gpu run LABEL -- COMMAND")
 if sys.argv[1:2] == ["status"]:
     args = ["resource-status"]
 elif sys.argv[1:2] == ["run"] and len(sys.argv) >= 4:

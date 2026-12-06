@@ -1,11 +1,20 @@
 import json
+from itertools import product
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 
-from .process import execute
+from .process import ExplorationLimit, execute
+
+
+EXPLORATION_MIN_TOOLS = 18
+MEDIA_EXTENSIONS = ("png", "jpg", "jpeg", "gif", "webp", "pdf")
+
+
+def text_only(profile):
+    return "--language-only" in profile["model_spec"].get("args", ())
 
 
 def environment(home):
@@ -17,7 +26,7 @@ def environment(home):
     return env
 
 
-def command(profile, prompt, folder):
+def command(profile, prompt, folder, *, opencode_version=None):
     m = profile["model_spec"]
     name, url = m["model"], profile["base_url"]
     harness = profile["harness"]
@@ -28,6 +37,17 @@ def command(profile, prompt, folder):
                   "models": {name: {"name": m["name"], "limit": {
                       "context": m["ctx"], "output": min(profile["max_output_tokens"], m["ctx"])}}}}},
                   "autoupdate": False, "share": "disabled"}
+        if text_only(profile):
+            patterns = ["*." + "".join(letters) for ext in MEDIA_EXTENSIONS
+                        for letters in product(*[(c, c.upper()) for c in ext])]
+            version = re.search(r"\bv?(\d+)\.", opencode_version or "")
+            if version and int(version[1]) >= 2:
+                config["permissions"] = [{"action": "read", "resource": p, "effect": "deny"} for p in patterns]
+            else:
+                config["permission"] = {"read": dict.fromkeys(patterns, "deny")}
+            prompt = ("The active model accepts text only. Keep generated images and PDFs as artifacts "
+                      "for independent review. Use text output from tools and report any required "
+                      "verification that you cannot perform.\n\n" + prompt)
         extra["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
         cmd = ["opencode", "run", "--standalone", "--model", f"local/{name}", "--format", "json", "--auto", prompt]
     elif harness == "qwen":
@@ -54,17 +74,67 @@ def command(profile, prompt, folder):
     return cmd, extra
 
 
-def run(profile, prompt, folder, cancel):
-    cmd, extra = command(profile, prompt, folder)
+def events(text):
+    for line in text.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            yield event
+
+
+def exploration_guard(log, seconds, has_changes):
+    next_check = seconds
+    log_size = 0
+    done = False
+
+    def watch(elapsed):
+        nonlocal next_check, log_size, done
+        if done or elapsed < next_check:
+            return
+        next_check = elapsed + 2
+        size = log.stat().st_size
+        if size == log_size:
+            return
+        log_size = size
+        completed_calls = 0
+        for event in events(log.read_text(errors="replace")):
+            part = event.get("part")
+            state = part.get("state") if isinstance(part, dict) else None
+            if event.get("type") == "tool_use" and isinstance(state, dict) and state.get("status") == "completed":
+                completed_calls += 1
+        if completed_calls >= EXPLORATION_MIN_TOOLS:
+            if has_changes():
+                done = True
+            else:
+                raise ExplorationLimit(
+                    f"No workspace changes after {round(elapsed)} s and {completed_calls} completed tool calls"
+                )
+
+    return watch
+
+
+def run(profile, prompt, folder, cancel, *, has_changes=None, opencode_version=None):
+    cmd, extra = command(profile, prompt, folder, opencode_version=opencode_version)
     home = folder / "worker-home"
     home.mkdir(exist_ok=True)
     env = environment(home)
     env.update(extra, PWD=str(folder / "workspace"))
-    code = execute(cmd, str(folder / "workspace"), env, folder / "worker.log",
-                   profile["timeout_s"], cancel, profile["max_log_bytes"])
+    log = folder / "worker.log"
+    exploration_s = profile.get("exploration_timeout_s", 0)
+    guard = None
+    if profile["harness"] == "opencode" and exploration_s and has_changes is not None and not has_changes():
+        guard = exploration_guard(log, exploration_s, has_changes)
+    code = execute(cmd, str(folder / "workspace"), env, log,
+                   profile["timeout_s"], cancel, profile["max_log_bytes"], watch=guard)
+    return code, observed_usage(profile, folder)
+
+
+def observed_usage(profile, folder, *, interrupted=False):
     usage = {"availability": "unavailable", "input_tokens": None, "output_tokens": None,
              "cache_read_tokens": None, "source": None}
-    if profile["harness"] == "aider" and (folder / "aider.md").exists():
+    if not interrupted and profile["harness"] == "aider" and (folder / "aider.md").exists():
         pairs = re.findall(r"> Tokens:\s+([\d.]+[kK]?) sent,\s+([\d.]+[kK]?) received",
                            (folder / "aider.md").read_text(errors="replace"))
         def number(s):
@@ -72,9 +142,9 @@ def run(profile, prompt, folder, cancel):
         if pairs:
             usage.update(availability="estimated", input_tokens=sum(number(a) for a,b in pairs),
                          output_tokens=sum(number(b) for a,b in pairs), source="aider rounded transcript")
-    if profile["harness"] in ("opencode", "qwen"):
+    if profile["harness"] in ("opencode", "qwen") and (folder / "worker.log").is_file():
         usage = structured_usage((folder / "worker.log").read_text(errors="replace"), profile["harness"])
-    return code, usage
+    return usage
 
 
 def installed():
@@ -82,16 +152,32 @@ def installed():
               "splash", "mlx_lm.server", "llama-server", "ollama", "git")}
 
 
-def structured_usage(text, harness):
-    records = []
-    seen = set()
-    for line in text.splitlines():
+def vision_rejected(profile, log):
+    if profile["harness"] != "opencode" or not log.exists():
+        return False
+    for line in reversed(log.read_text(errors="replace").splitlines()):
         try:
             event = json.loads(line)
         except ValueError:
             continue
+        if not isinstance(event, dict):
+            continue
+        part = event.get("part")
+        if event.get("type") == "step_finish" and isinstance(part, dict) and part.get("reason") == "stop":
+            return False
+        if event.get("type") == "error":
+            error = event.get("error")
+            return (isinstance(error, dict) and error.get("type") == "provider.invalid-request"
+                    and "image input is not supported" in str(error.get("message", "")).casefold())
+    return False
+
+
+def structured_usage(text, harness):
+    records = []
+    seen = set()
+    for event in events(text):
         part = event.get("part") or {}
-        if harness == "opencode" and part.get("type") == "step-finish":
+        if harness == "opencode" and isinstance(part, dict) and part.get("type") == "step-finish":
             tokens = part.get("tokens")
             key = part.get("id")
         elif harness == "qwen" and event.get("type") == "result":

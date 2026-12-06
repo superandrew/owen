@@ -11,6 +11,14 @@ class Limited(Exception):
     pass
 
 
+class TimedOut(Limited):
+    pass
+
+
+class ExplorationLimit(Limited):
+    pass
+
+
 def stop_group(proc):
     try:
         os.killpg(proc.pid, signal.SIGTERM)
@@ -26,7 +34,7 @@ def stop_group(proc):
 
 
 def execute(command, cwd, env, log, timeout, cancelled=lambda: False,
-            max_log_bytes=20000000):
+            max_log_bytes=20000000, *, watch=None):
     with Path(log).open("wb") as stream:
         proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                 stdout=stream, stderr=subprocess.STDOUT,
@@ -36,10 +44,13 @@ def execute(command, cwd, env, log, timeout, cancelled=lambda: False,
             while proc.poll() is None:
                 if cancelled():
                     raise Cancelled("Task cancelled")
-                if time.monotonic() - started > timeout:
-                    raise Limited("Wall time budget exceeded")
+                elapsed = time.monotonic() - started
+                if elapsed > timeout:
+                    raise TimedOut("Wall time budget exceeded")
                 if stream.tell() > max_log_bytes:
                     raise Limited("Log size budget exceeded")
+                if watch is not None:
+                    watch(elapsed)
                 time.sleep(0.05)
             if stream.tell() > max_log_bytes:
                 raise Limited("Log size budget exceeded")

@@ -1,8 +1,10 @@
 [project]
-name = "llm-dev"
+name = "owen"
 version = "0.2.0"
-description = "Local software execution engine for supervisors"
+description = "Owen: local software execution engine for supervisors"
 requires-python = ">=3.11"
 dependencies = []
 [project.scripts]
+owen = "llmdev.cli:main"
+# Compatibility alias kept so existing callers and installations keep working.
 llm-dev = "llmdev.cli:main"

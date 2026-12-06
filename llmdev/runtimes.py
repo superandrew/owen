@@ -7,7 +7,7 @@ import urllib.request
 
 from .registry import Model
 from .server import build_command
-from .process import Cancelled, Limited, stop_group
+from .process import Cancelled, TimedOut, stop_group
 
 
 def healthy(profile):
@@ -50,7 +50,7 @@ def start(profile, folder, cancel):
             if proc.poll() is not None:
                 raise RuntimeError("Model server exited; see server.log")
             if time.monotonic() >= deadline:
-                raise Limited("Model startup budget exceeded")
+                raise TimedOut("Model startup budget exceeded")
             time.sleep(0.2)
         return proc
     except BaseException:

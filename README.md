@@ -23,14 +23,16 @@ source repository until a reviewed patch is explicitly applied.
 - Current operational limits: [CONTEXT.md](CONTEXT.md).
 - Tests: python3 -B -m unittest discover -s tests -v.
 
-The installed entry point is llm-dev; llm-dev contract returns the public contract without reading this repository. Use doctor to inspect installed tools and the selected profile.
-To follow the work: llm-dev watch shows the newest active task live (files changed, worker actions,
-local model tokens); llm-dev stats lists all tasks with time, outcome, local tokens and the
+The installed entry point is owen; owen contract returns the public contract without reading this repository. Use doctor to inspect installed tools and the selected profile.
+The older llm-dev command remains a compatibility alias and shares exactly the same
+configuration, saved tasks, active profile and GPU queue.
+To follow the work: owen watch shows the newest active task live (files changed, worker actions,
+local model tokens); owen stats lists all tasks with time, outcome, local tokens and the
 frontier tokens of the supervisor that handled them (from local transcripts). No view claims savings.
 The default profile is provisional: it is not a claim of superiority or frontier token savings.
 
 When the execution slot is busy, Owen handles the wait. Keep the ID returned by
-`llm-dev submit` and use `llm-dev status TASK` or `llm-dev wait TASK`.
+`owen submit` and use `owen status TASK` or `owen wait TASK`.
 `waiting_for_resource` means the task is waiting for its turn to run. Tasks run in submission
 order within their class; normal jobs go ahead of experimental ones. See the [public
 contract](docs/CONTRACT.md#waiting-for-execution).
@@ -39,7 +41,7 @@ contract](docs/CONTRACT.md#waiting-for-execution).
 
 | Path | Purpose |
 |---|---|
-| bin/llm-dev | Public command for supervisors |
+| bin/owen | Public command for supervisors (bin/llm-dev is the compatibility alias) |
 | llmdev/engine.py | Task lifecycle, workspace, verification, review and patch delivery |
 | llmdev/harnesses.py | OpenCode, Qwen Code and Aider |
 | llmdev/runtimes.py | Local model lifecycle and identity checks |
