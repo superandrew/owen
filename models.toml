@@ -122,7 +122,7 @@ ctx = 65536
 port = 8094
 args = ["--model-dir", "~/models/mlx/Qwen3.8-27B-MLX-4bit", "--language-only", "--idle-release", "off", "--no-webui"]
 
-# Roles card and scene since 4 Dec (docs/ROUTING.md): Qwen4-35B-A3B (MoE, ~3B active) on splash >= 1.7.6, with its
+# Qwen4-35B-A3B (MoE, ~3B active) on splash >= 1.7.6, with its
 # RadixArk DFlash2 draft (downloaded by splash). Without and with reasoning.
 [models.qwen4-splash]
 backend = "splash"

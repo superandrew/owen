@@ -2,7 +2,7 @@
 
 [Read in English](GUIDE.md)
 
-Vuoi aggiungere un pulsante a un’app, correggere un errore o verificare una scena WebGL.
+Vuoi aggiungere un pulsante a un’app, correggere un errore o automatizzare un lavoro ripetitivo.
 Puoi chiedere a Claude Code o a Codex di affidare una parte del lavoro a Owen.
 Il Mac esegue il lavoro in una copia del progetto. Tu e l’assistente potete vedere
 le modifiche prima che entrino nel progetto vero.
@@ -100,15 +100,15 @@ Quando la patch è stata verificata, il supervisor può registrare la review con
 `owen review ID --decision approve --note "Motivo dell’approvazione"` e applicarla
 con `owen apply ID`. Sostituisci sempre `ID` con quello del compito che hai seguito.
 
-## Se il Mac sta già facendo un render
+## Se la GPU sta già facendo un altro lavoro
 
-Un render crea immagini o fotogrammi. Usa spesso la GPU, lo stesso componente del
-Mac che aiuta a far girare il modello. Se il render è gestito da Owen, il motore
-gli assegna lo stesso slot usato dai task e dai benchmark. Chi lancia il lavoro
+Altri programmi possono usare la GPU, lo stesso componente del Mac che fa girare il
+modello. Un lavoro avviato con `owen resource` riceve lo stesso slot usato dai task e
+dai benchmark. Chi lancia il lavoro
 può seguire lo stato senza gestire il lock.
 
-La versione con la coda ordinata fa così: se un render è già partito, continua.
-Quando finisce, i lavori ordinari e i render ancora in attesa partono in ordine
+La versione con la coda ordinata fa così: se un lavoro è già partito, continua.
+Quando finisce, i task ordinari e i lavori ancora in attesa partono in ordine
 di arrivo. Un test del lab in attesa passa dopo di loro. Un test già partito
 mantiene il proprio slot. Controlla alla voce `scheduling.order` di
 `owen contract` quale regola usa il binario installato.

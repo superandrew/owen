@@ -59,13 +59,13 @@ uncommitted source work is refused rather than silently omitted.
    When there is no such improvement, clarify the requirement or take over. Assess total effort
    through review, including the supervisor's diagnosis and failed attempts.
 
-For visual work, give the worker the scene or timecode, what should look different and what must
-remain visible or unchanged. Prepare a quick render and use identical camera and render settings
-for the before-and-after comparison. If the task requires the worker to inspect an image, use a
+When the result is something the worker cannot observe directly (an image, a sound, a device),
+say where to look, what should be different and what must stay the same. Compare before and after
+with identical settings. If the task requires the worker to inspect an image, use a
 profile whose image input has been verified end to end. A text-only worker can use a written
-description and textual checks while the supervisor reviews the rendered artifact independently.
-Where the output must stay unchanged, a check that renders those frames and compares them
-numerically with the base commit lets the worker catch a regression without seeing images.
+description and textual checks while the supervisor reviews the artifact independently.
+Where output must stay unchanged, a check that produces it and compares it numerically with the
+base commit lets the worker catch a regression it cannot observe.
 When essential evidence is unavailable, the worker should report the missing prerequisite promptly.
 
 ## Commands
@@ -109,8 +109,8 @@ state directories. Tasks run in submission order within their class; normal jobs
 of waiting experimental jobs. `list` shows the tasks and their states; the display order
 is independent of dispatch.
 
-A render run as part of a managed task shares its execution slot. Keep it attached
-to that task until it finishes. Work launched independently of Owen can still use
+A GPU job run inside a managed task shares that task's slot. Keep it attached
+to the task until it finishes. Work launched independently of Owen can still use
 the GPU. The lab decides which measurements are suitable for comparison.
 
 ## Results and decisions

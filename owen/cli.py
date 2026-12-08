@@ -187,7 +187,7 @@ def main(argv=None):
                       "scheduling": {
                           "queued": "Task accepted and pending dispatch",
                           "waiting_for_resource": "Task waiting for the shared execution slot",
-                          "order": "Jobs run in submission order within their class. Regular tasks and renders go ahead of waiting experiments.",
+                          "order": "Jobs run in submission order within their class. Regular tasks and external GPU jobs go ahead of waiting experiments.",
                           "follow": "Use status or wait with the task ID returned by submit"
                       },
                       "input_capabilities": {

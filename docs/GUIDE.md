@@ -2,7 +2,7 @@
 
 [Leggi in italiano](MANUALE.md)
 
-You want to add a button to an app, fix a bug, or check a WebGL scene. Ask Claude Code
+You want to add a button to an app, fix a bug, or automate a chore. Ask Claude Code
 or Codex to hand part of the work to Owen. A worker runs on your computer in a
 copy of the project. You can see what changed before it goes into the original.
 
@@ -95,14 +95,14 @@ After reviewing the patch, the supervisor can record an approval with
 `owen review ID --decision approve --note "Why this is ready"` and apply it
 with `owen apply ID`. Use the same ID you followed during the task.
 
-## What if a render is already running?
+## What if another GPU job is already running?
 
-A render produces images or video frames. It often uses the same part of your
-computer that runs the model: the GPU. When Owen manages the render, it shares
-one GPU slot with software tasks and lab tests. Owen handles access to the slot.
+Other programs can use the same part of your computer that runs the model: the GPU.
+A job started with `owen resource` shares one GPU slot with tasks and lab tests.
+Owen handles access to the slot.
 
-In versions with ordered scheduling, a render that has already started can finish.
-Regular tasks and renders waiting for the next slot start in arrival order. Lab
+In versions with ordered scheduling, a job that has already started can finish.
+Regular tasks and jobs waiting for the next slot start in arrival order. Lab
 tests that are still waiting go after them. A lab test that has already started
 keeps its slot. Look for `scheduling.order` in `owen contract` to see which
 rule your installed version uses.

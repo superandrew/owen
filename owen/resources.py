@@ -1,4 +1,4 @@
-"""A public resource gate shared by tasks and external renderers."""
+"""A public resource gate shared by tasks and external GPU jobs."""
 import os
 from pathlib import Path
 import uuid
