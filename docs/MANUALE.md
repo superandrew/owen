@@ -44,7 +44,9 @@ Il percorso è questo:
 2. Il supervisor invia obiettivo, contesto essenziale, vincoli e controlli da eseguire.
    Il comando restituisce un ID per ritrovare quel lavoro.
 3. Il worker scrive la modifica e i test nella copia. Il motore esegue i controlli
-   indicati nella richiesta, oppure quelli già configurati per il progetto.
+   indicati nella richiesta, oppure quelli già configurati per il progetto, poi li
+   ripete su una copia nuova con la sola patch applicata: niente di rimasto nella
+   copia del worker può far sembrare verde il risultato.
 4. Il supervisor legge la patch, controlla che risolva il problema e valuta le verifiche.
    Può chiederti un chiarimento, respingere la patch o approvarla. Applicarla è un
    passaggio separato e il motore ricontrolla la versione di partenza del progetto.
@@ -61,6 +63,8 @@ tu stesso, il comando installato è `owen`:
 | `owen submit --repo PERCORSO --request FILE.json` | Per avviare un lavoro in background e ricevere l’ID. |
 | `owen list --watch` o `owen watch ID` | Per seguire la lista dei lavori o vederne uno in dettaglio. |
 | `owen status ID` o `owen wait ID` | Per leggere lo stato o aspettare la fine. |
+| `owen checkpoint ID` | Per fermare il worker al prossimo punto sicuro senza perdere il lavoro. |
+| `owen continue ID --note "..."` | Per riprendere un lavoro fermo nella stessa sessione del worker, con una nota. |
 | `owen cancel ID` | Per chiedere di fermare quel lavoro, anche se sta ancora aspettando. |
 
 `FILE.json` contiene la richiesta. Puoi tenerlo fuori dal repository. Ecco un esempio
@@ -79,13 +83,18 @@ Leggi lo stato così:
 
 - **`queued` o `waiting_for_resource`**: il compito è stato ricevuto. Se lo slot è
   occupato, il motore gestisce l’attesa.
-- **`running` o `checking`**: il worker è al lavoro, oppure il motore sta eseguendo
-  i controlli.
+- **`running`, `checking` o `verifying`**: il worker è al lavoro, oppure il motore
+  sta eseguendo i controlli, prima nella copia del worker e poi su una copia nuova.
 - **`awaiting_review`**: è il momento di leggere il risultato. Apri la patch indicata
   in `artifacts.patch` e verifica che contenga la modifica richiesta. I test possono
   essere verdi anche se la patch è vuota.
-- **`needs_input`, `failed` o `interrupted`**: leggi la domanda o la causa, poi
-  decidi se riformulare la richiesta o intervenire direttamente.
+- **`checkpoint`**: il worker si è fermato prima di finire, perché è scaduto il tempo,
+  perché l’hai chiesto tu o perché la copia nuova non ha confermato i controlli. Non si
+  perde niente: copia, patch e sessione del worker restano. Leggi `stop_reason` e
+  `reason`, poi riprendi con `owen continue ID --note "..."` o chiudi con `owen cancel ID`.
+- **`needs_input`**: il worker ha fatto una domanda; rispondi con
+  `owen continue ID --note "..."`.
+- **`failed` o `interrupted`**: leggi la causa, poi decidi se riformulare la richiesta.
 
 Quando la patch è stata verificata, il supervisor può registrare la review con
 `owen review ID --decision approve --note "Motivo dell’approvazione"` e applicarla

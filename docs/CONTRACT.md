@@ -53,6 +53,8 @@ uncommitted source work is refused rather than silently omitted.
 4. **Review the result independently.** Check the patch and verify the requested behavior and
    invariants before approval. Inspect changes to the tests against those same requirements.
    If a task stalls, use the failure phase, logs and patch availability to decide what to do next.
+   A `checkpoint` keeps the worker's session: continue it with a note that adds evidence or
+   clarifies the requirement, never with solution code. A rejected patch ends the task.
    Retry after a concrete improvement to setup, evidence, checks, scope or demonstrated capability.
    When there is no such improvement, clarify the requirement or take over. Assess total effort
    through review, including the supervisor's diagnosis and failed attempts.
@@ -62,6 +64,8 @@ remain visible or unchanged. Prepare a quick render and use identical camera and
 for the before-and-after comparison. If the task requires the worker to inspect an image, use a
 profile whose image input has been verified end to end. A text-only worker can use a written
 description and textual checks while the supervisor reviews the rendered artifact independently.
+Where the output must stay unchanged, a check that renders those frames and compares them
+numerically with the base commit lets the worker catch a regression without seeing images.
 When essential evidence is unavailable, the worker should report the missing prerequisite promptly.
 
 ## Commands

@@ -2,7 +2,9 @@
 
 Supervisor → public CLI/JSON → task engine → harness → local runtime.
 The engine returns progress, questions, checks and a patch to the supervisor.
-Review and explicit application finish the task.
+Review and explicit application finish the task. A stop never discards work: budgets and
+requested stops end in review or in a checkpoint that the supervisor continues in the same
+worker session, and every reviewed patch is verified on a fresh clone of the base commit.
 
 The engine owns workspaces, task state, profile resolution, resource serialization and process
 lifecycle. Harness adapters own their command/report formats. Runtime adapters own model startup

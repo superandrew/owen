@@ -38,7 +38,9 @@ algorithm and the exact tests, reconsider whether handing it off will save time.
 2. The supervisor submits the goal, the useful context, and the checks to run.
    Owen returns a task ID so the supervisor can follow it.
 3. The worker changes the code and writes tests in the copy. Owen runs the checks
-   supplied with the task or already configured for the project.
+   supplied with the task or already configured for the project, then runs them
+   again on a fresh copy with only the patch applied, so nothing left behind in the
+   worker's copy can make the result look green.
 4. The supervisor reads the patch and checks that it solves the problem. Applying
    an approved patch is a separate step. Owen checks that the original project
    is still at the starting version before it applies anything.
@@ -55,6 +57,8 @@ yourself, use the installed `owen` command:
 | `owen submit --repo PATH --request FILE.json` | Submit a task in the background and get its ID. |
 | `owen list --watch` or `owen watch ID` | Follow the task list or follow one task in detail. |
 | `owen status ID` or `owen wait ID` | Get a status update or wait for the outcome. |
+| `owen checkpoint ID` | Stop the worker at its next safe point and keep its work. |
+| `owen continue ID --note "..."` | Resume a stopped task in the same worker session, with a note. |
 | `owen cancel ID` | Ask Owen to stop a task, including one that is still waiting. |
 
 Save `FILE.json` outside the repository so the file itself does not make the working
@@ -73,13 +77,19 @@ Here is how to read the status:
 
 - **`queued` or `waiting_for_resource`** means the task was accepted. If the slot
   is busy, Owen handles the wait.
-- **`running` or `checking`** means the worker is making changes or Owen is
-  running the checks.
+- **`running`, `checking` or `verifying`** means the worker is making changes or
+  Owen is running the checks, first in the worker's copy and then on a fresh one.
 - **`awaiting_review`** means it is time to open the patch at `artifacts.patch`.
   Check that it actually solves the problem. The existing tests can pass even when
   the patch is empty.
-- **`needs_input`, `failed`, or `interrupted`** means you should read the
-  question or failure reason before deciding how to continue.
+- **`checkpoint`** means the worker stopped before finishing: its time ran out, you
+  asked it to stop, or the fresh copy disagreed with its checks. Nothing is lost:
+  the copy, the patch and the worker's session are kept. Read `stop_reason` and
+  `reason`, then resume with `owen continue ID --note "..."` or end with `owen cancel ID`.
+- **`needs_input`** means the worker asked a question: answer it with
+  `owen continue ID --note "..."`.
+- **`failed` or `interrupted`** means you should read the failure reason before
+  deciding how to continue.
 
 After reviewing the patch, the supervisor can record an approval with
 `owen review ID --decision approve --note "Why this is ready"` and apply it

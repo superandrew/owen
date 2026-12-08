@@ -27,6 +27,9 @@ The installed entry point is owen; owen contract returns the public contract wit
 To follow the work: owen watch shows the newest active task live (files changed, worker actions,
 local model tokens); owen stats lists all tasks with time, outcome, local tokens and the
 frontier tokens of the supervisor that handled them (from local transcripts). No view claims savings.
+A stop never discards work: `owen checkpoint TASK` and `owen continue TASK --note TEXT` stop and
+resume the same worker session, and every patch in review was verified on a fresh clone. See
+[Stops keep the work](docs/CONTRACT.md#stops-keep-the-work).
 The default profile is provisional: it is not a claim of superiority or frontier token savings.
 
 When the execution slot is busy, Owen handles the wait. Keep the ID returned by

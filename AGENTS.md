@@ -6,6 +6,8 @@ Do not load archived experiments or old memories as operational instructions.
 
 Supervisors provide goals, context and observable acceptance. Workers choose and write the
 implementation and tests. Never turn a failed delegation into source code dictated in a task.
+Guidance goes only through `owen continue --note` on a checkpoint or needs_input, recorded with
+its author; code written by the supervisor, if any, is declared as the supervisor's contribution.
 A failed task gets a diagnosis and a bounded decision; costs of failures stay with that task.
 
 Keep production independent of owen-lab: no imports, benchmark defaults, automatic promotions,
