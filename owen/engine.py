@@ -8,7 +8,7 @@ import sys
 import time
 import uuid
 
-from . import config, frontier, harnesses, runtimes, store, resources, queue, __version__
+from . import config, frontier, harnesses, runtimes, store, queue, __version__
 from .process import execute, Cancelled, ExplorationLimit, Limited, StopRequested, TimedOut, stop_group
 
 # checkpoint: the worker stopped (budget or request) without a verified patch; work and
@@ -159,17 +159,17 @@ def _dispatch(folder, task_id, root, experimental, *, background, enqueue, locke
 
             try:
                 if locked:
-                    proc = queue.enqueue(resources.path(), task_id, experimental, launch)
+                    proc = queue.enqueue(queue.slot(), task_id, experimental, launch)
                 else:
                     with store.lock(folder / "task.lock"):
-                        proc = queue.enqueue(resources.path(), task_id, experimental, launch)
+                        proc = queue.enqueue(queue.slot(), task_id, experimental, launch)
                 store.update(folder, worker_pid=proc.pid)
             except Exception as exc:
                 store.update(folder, status="failed", reason=str(exc), finished_at=store.stamp(), finalized=True)
                 raise
     elif enqueue:
         try:
-            queue.enqueue(resources.path(), task_id, experimental)
+            queue.enqueue(queue.slot(), task_id, experimental)
         except Exception as exc:
             store.update(folder, status="failed", reason=str(exc), finished_at=store.stamp(), finalized=True)
             raise
@@ -293,19 +293,12 @@ def _work(task_id, root=None, run_harness=None):
         cancel = lambda: (folder / "cancel").exists()
         proc = None
         handle = None
-        owner = None
-        old_token = os.environ.get("OWEN_RESOURCE_TOKEN")
-        old_lock = os.environ.get("OWEN_RESOURCE_LOCK")
         waiting_since = time.monotonic()
         started = None
         session = None
         try:
-            store.update(folder, status="waiting_for_resource", worker_pid=os.getpid())
-            resource = resources.path()
-            handle = queue.acquire(resource, task_id, meta.get("experimental", False), cancel)
-            owner = resources.claim(meta["goal"][:100])
-            os.environ["OWEN_RESOURCE_TOKEN"] = owner["token"]
-            os.environ["OWEN_RESOURCE_LOCK"] = str(resource)
+            store.update(folder, status="waiting_for_turn", worker_pid=os.getpid())
+            handle = queue.acquire(queue.slot(), task_id, meta.get("experimental", False), cancel)
             store.update(folder, status="preparing", queue_s=round(time.monotonic()-waiting_since, 3))
             workspace = folder / "workspace"
             continuation = meta.get("continuation")
@@ -472,7 +465,7 @@ def _work(task_id, root=None, run_harness=None):
                                        worker_committed=head != meta["base_commit"])
                         if changed and isinstance(exc, TimedOut) and details["failure_code"] == "timeout":
                             details["failure_code"] = "timeout_with_patch"
-                elif latest["status"] == "waiting_for_resource":
+                elif latest["status"] == "waiting_for_turn":
                     details.update(queue_s=round(time.monotonic()-waiting_since, 3), patch_available=False,
                                    empty_diff=True, changed_paths=[])
             return store.update(folder, status="cancelled" if cancelled else "failed", reason=str(exc),
@@ -480,15 +473,8 @@ def _work(task_id, root=None, run_harness=None):
         finally:
             if proc is not None:
                 stop_group(proc)
-            if owner is not None:
-                resources.release(owner)
             if handle is not None:
                 handle.close()
-            for key, previous in (("OWEN_RESOURCE_TOKEN", old_token), ("OWEN_RESOURCE_LOCK", old_lock)):
-                if previous is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = previous
             workspace = folder / "workspace"
             if workspace.exists() and not (folder / "diff.patch").exists():
                 try:

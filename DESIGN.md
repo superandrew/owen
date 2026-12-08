@@ -6,7 +6,7 @@ Review and explicit application finish the task. A stop never discards work: bud
 requested stops end in review or in a checkpoint that the supervisor continues in the same
 worker session, and every reviewed patch is verified on a fresh clone of the base commit.
 
-The engine owns workspaces, task state, profile resolution, resource serialization and process
+The engine owns workspaces, task state, profile resolution, one-task-at-a-time queue and process
 lifecycle. Harness adapters own their command/report formats. Runtime adapters own model startup
 and identity checks. Storage is atomic JSON plus an append-only event stream, with OS-held locks.
 This is sufficient for a single-Mac worker queue; no distributed scheduler is introduced.

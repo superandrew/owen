@@ -75,8 +75,8 @@ project.
 
 Here is how to read the status:
 
-- **`queued` or `waiting_for_resource`** means the task was accepted. If the slot
-  is busy, Owen handles the wait.
+- **`queued` or `waiting_for_turn`** means the task was accepted. Owen runs one task
+  at a time and starts it when the one before finishes.
 - **`running`, `checking` or `verifying`** means the worker is making changes or
   Owen is running the checks, first in the worker's copy and then on a fresh one.
 - **`awaiting_review`** means it is time to open the patch at `artifacts.patch`.
@@ -95,20 +95,12 @@ After reviewing the patch, the supervisor can record an approval with
 `owen review ID --decision approve --note "Why this is ready"` and apply it
 with `owen apply ID`. Use the same ID you followed during the task.
 
-## What if another GPU job is already running?
+## What if the computer is busy with something else?
 
-Other programs can use the same part of your computer that runs the model: the GPU.
-A job started with `owen resource` shares one GPU slot with tasks and lab tests.
-Owen handles access to the slot.
-
-In versions with ordered scheduling, a job that has already started can finish.
-Regular tasks and jobs waiting for the next slot start in arrival order. Lab
-tests that are still waiting go after them. A lab test that has already started
-keeps its slot. Look for `scheduling.order` in `owen contract` to see which
-rule your installed version uses.
-
-Apps you open independently can still use the GPU. If one interferes with a timed
-test, the lab can flag the measurement and repeat it when the machine is quiet.
+Owen runs one task at a time and does not coordinate with other programs. If you use the
+computer for heavy work at the same time, the model slows down, like any other program. A task
+that runs out of time because of it stops in `checkpoint` with its work kept, and you can
+continue it later. Tests that need a quiet machine belong to the lab.
 
 ## When to use the lab
 

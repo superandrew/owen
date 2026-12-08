@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 import time
 
-from . import config, engine, harnesses, monitor, store, resources
+from . import config, engine, harnesses, monitor, store
 
 
 HELP = """Owen: local engine that carries out software tasks and returns a patch for review
@@ -36,7 +36,6 @@ Setup
   profiles            the selected execution profile
   configure-project   setup or acceptance checks for a repository (--repo, --setup, --check)
   adopt / rollback    change or restore the production profile
-  resource / resource-status   run a job under the shared GPU lock, or show it
 
 Global option: --state DIR  use a separate task directory
 """
@@ -89,10 +88,6 @@ def main(argv=None):
     q.add_argument("--repo", required=True)
     q.add_argument("--check", action="append")
     q.add_argument("--setup", action="append")
-    q = sub.add_parser("resource")
-    q.add_argument("--label", default="external job")
-    q.add_argument("command", nargs=argparse.REMAINDER)
-    sub.add_parser("resource-status")
     sub.add_parser("contract")
     sub.add_parser("doctor")
     sub.add_parser("profiles")
@@ -121,11 +116,6 @@ def main(argv=None):
             return 0
         if args.action == "configure-project":
             result = engine.configure_project(args.repo, args.check, args.setup)
-        elif args.action == "resource":
-            resources.run(args.command, args.label)
-            return 0
-        elif args.action == "resource-status":
-            result = resources.status()
         elif args.action in ("run", "submit"):
             request = json.loads(Path(args.request).read_text())
             result = engine.submit(args.repo, request, args.profile, args.profile_file,
@@ -186,8 +176,9 @@ def main(argv=None):
                       },
                       "scheduling": {
                           "queued": "Task accepted and pending dispatch",
-                          "waiting_for_resource": "Task waiting for the shared execution slot",
-                          "order": "Jobs run in submission order within their class. Regular tasks and external GPU jobs go ahead of waiting experiments.",
+                          "waiting_for_turn": "Owen runs one task at a time; this one waits for the task before it to finish",
+                          "order": "Tasks run in submission order; regular tasks go ahead of waiting experiments (tasks submitted with --profile-file).",
+                          "machine": "Owen does not coordinate with other programs. Other heavy work on the machine (renders, builds, games) slows the local model and can make a task reach its time budget; it then ends in checkpoint, not in a failure.",
                           "follow": "Use status or wait with the task ID returned by submit"
                       },
                       "input_capabilities": {

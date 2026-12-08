@@ -81,8 +81,8 @@ progetto su cui stai lavorando:
 
 Leggi lo stato così:
 
-- **`queued` o `waiting_for_resource`**: il compito è stato ricevuto. Se lo slot è
-  occupato, il motore gestisce l’attesa.
+- **`queued` o `waiting_for_turn`**: il compito è stato ricevuto. Owen esegue un
+  compito alla volta e lo avvia quando finisce quello prima.
 - **`running`, `checking` o `verifying`**: il worker è al lavoro, oppure il motore
   sta eseguendo i controlli, prima nella copia del worker e poi su una copia nuova.
 - **`awaiting_review`**: è il momento di leggere il risultato. Apri la patch indicata
@@ -100,22 +100,12 @@ Quando la patch è stata verificata, il supervisor può registrare la review con
 `owen review ID --decision approve --note "Motivo dell’approvazione"` e applicarla
 con `owen apply ID`. Sostituisci sempre `ID` con quello del compito che hai seguito.
 
-## Se la GPU sta già facendo un altro lavoro
+## Se il Mac sta facendo altro
 
-Altri programmi possono usare la GPU, lo stesso componente del Mac che fa girare il
-modello. Un lavoro avviato con `owen resource` riceve lo stesso slot usato dai task e
-dai benchmark. Chi lancia il lavoro
-può seguire lo stato senza gestire il lock.
-
-La versione con la coda ordinata fa così: se un lavoro è già partito, continua.
-Quando finisce, i task ordinari e i lavori ancora in attesa partono in ordine
-di arrivo. Un test del lab in attesa passa dopo di loro. Un test già partito
-mantiene il proprio slot. Controlla alla voce `scheduling.order` di
-`owen contract` quale regola usa il binario installato.
-
-Un programma aperto direttamente sul Mac può usare la GPU per conto suo. Se accade
-durante una prova, il lab deve tenere conto dell’interferenza e cercare una finestra
-tranquilla per ripeterla.
+Owen esegue un compito alla volta e non si coordina con gli altri programmi. Se nel
+frattempo usi il Mac per lavori pesanti, il modello rallenta, come qualunque programma.
+Un compito che per questo esaurisce il tempo si ferma in `checkpoint` senza perdere il
+lavoro, e puoi riprenderlo dopo. Le prove che richiedono il Mac libero sono compito del lab.
 
 ## Il lab è per chi prova strumenti nuovi
 

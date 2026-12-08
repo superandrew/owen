@@ -87,8 +87,6 @@ When essential evidence is unavailable, the worker should report the missing pre
 | owen apply TASK | Apply an approved patch only if the source is unchanged and clean |
 | owen profiles | Inspect the complete selected profile |
 | owen doctor | Inspect prerequisites without starting a model |
-| owen resource --label LABEL -- COMMAND | Run a local workload under the shared resource lock |
-| owen resource-status | Inspect the shared resource lock |
 | owen adopt candidate.toml | Explicitly adopt a validated candidate profile |
 | owen rollback | Restore the saved previous profile |
 
@@ -97,25 +95,25 @@ variables start with OWEN_ and the worker's final line starts with OWEN_RESULT.
 
 The global --state option chooses a task/artifact directory. Production and laboratory use
 different state directories. An explicitly supplied --profile-file is an experimental override;
-it never changes production. An OS-held resource lock is shared across namespaces through the
-installed engine; OWEN_RESOURCE_LOCK can choose another common path.
+it never changes production. Tasks from every state directory share one queue through the
+installed engine; OWEN_QUEUE_LOCK can point tests to another queue.
 
 ## Waiting for execution
 
 After submission, follow the returned task ID with `status`, `watch`, or `wait`.
-A task can start as `queued` and move to `waiting_for_resource` before execution.
-The engine serializes participating GPU workloads across development and laboratory
-state directories. Tasks run in submission order within their class; normal jobs go ahead
-of waiting experimental jobs. `list` shows the tasks and their states; the display order
-is independent of dispatch.
+A task can start as `queued` and move to `waiting_for_turn` before execution. Owen runs one
+task at a time, because it has one local model. Tasks run in submission order; regular tasks
+go ahead of waiting experimental ones (submitted with --profile-file). `list` shows the tasks
+and their states; the display order is independent of dispatch.
 
-A GPU job run inside a managed task shares that task's slot. Keep it attached
-to the task until it finishes. Work launched independently of Owen can still use
-the GPU. The lab decides which measurements are suitable for comparison.
+Owen does not coordinate with other programs. Requirement: other heavy work on the same machine
+(renders, builds, other models) slows the local model; a task that reaches its time budget
+because of it ends in `checkpoint` and can be continued. Measurements that need a quiet machine
+are the laboratory's responsibility, not Owen's.
 
 ## Results and decisions
 
-Task states include queued, waiting_for_resource, preparing, starting_model, running, checking, finalizing,
+Task states include queued, waiting_for_turn, preparing, starting_model, running, checking, finalizing,
 verifying, needs_input, checkpoint, awaiting_review, approved, rejected, failed, cancelled and interrupted.
 Progress is local; supervisors need not poll repeatedly or read a full transcript. Normal replies are compact; --details on run/submit/status/wait includes full measurement records for the laboratory.
 

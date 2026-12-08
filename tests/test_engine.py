@@ -30,7 +30,7 @@ class EngineTests(unittest.TestCase):
         self.profile = self.root / "profile.toml"
         self.profile.write_text('default="test"\n[profiles.test]\nmodel="fixture"\nharness="command"\nexternal_url="http://127.0.0.1:1/v1"\ncommand=["true"]\ntimeout_s=10\n')
         self.state = self.root / "state"
-        self.env = patch.dict(os.environ, {"OWEN_RESOURCE_LOCK": str(self.root / "resource.lock"), "OWEN_PROJECTS_DIR": str(self.root / "project-settings"),
+        self.env = patch.dict(os.environ, {"OWEN_QUEUE_LOCK": str(self.root / "queue.lock"), "OWEN_PROJECTS_DIR": str(self.root / "project-settings"),
                                           "OWEN_TRANSCRIPTS": str(self.root / "transcripts")})
         self.env.start(); self.addCleanup(self.env.stop)
 
@@ -306,9 +306,9 @@ class EngineTests(unittest.TestCase):
 
     def test_status_accepts_a_live_worker_outside_process_permissions(self):
         task = self.submit()
-        store.update(engine.task_dir(task["id"], self.state), status="waiting_for_resource", worker_pid=1234)
+        store.update(engine.task_dir(task["id"], self.state), status="waiting_for_turn", worker_pid=1234)
         with patch("owen.engine.os.kill", side_effect=PermissionError):
-            self.assertEqual(engine.status(task["id"], self.state)["status"], "waiting_for_resource")
+            self.assertEqual(engine.status(task["id"], self.state)["status"], "waiting_for_turn")
 
     def test_cancel_during_worker_reports_the_partial_patch(self):
         def worker(profile, prompt, folder, cancel):
@@ -475,33 +475,6 @@ class EngineTests(unittest.TestCase):
                 runtimes.start({"harness":"opencode","manage_server":True},self.root,lambda:False)
             self.assertIsNone(runtimes.start({"harness":"opencode","manage_server":False},self.root,lambda:False))
 
-    def test_external_resource_gate_serializes_jobs(self):
-        import time
-        marker=self.root/"marker"
-        handle=store.lock(self.root/"resource.lock")
-        env=os.environ.copy();env.pop("OWEN_RESOURCE_TOKEN",None)
-        proc=subprocess.Popen([str(config.ROOT/"bin/owen"),"resource","--",
-             sys.executable,"-c","from pathlib import Path;import sys;Path(sys.argv[1]).write_text('done')",str(marker)],env=env)
-        try:
-            time.sleep(0.1)
-            self.assertFalse(marker.exists())
-            handle.close()
-            self.assertEqual(proc.wait(timeout=5),0)
-            self.assertTrue(marker.exists())
-        finally:
-            handle.close()
-            if proc.poll() is None:proc.kill();proc.wait()
-
-    def test_nested_resource_gate_reuses_active_task_lease(self):
-        def worker(p,prompt,f,c):
-            env=harnesses.environment(f/"worker-home")
-            done=subprocess.run([str(config.ROOT/"bin/owen"),"resource","--",
-                                 sys.executable,"-c","print('nested')"],env=env,capture_output=True,text=True,timeout=3)
-            self.assertEqual(done.returncode,0,done.stderr+done.stdout)
-            self.assertIn("nested",done.stdout)
-            return self.worker(p,prompt,f,c)
-        self.assertEqual(self.work(self.submit(),worker)["status"],"awaiting_review")
-
     def test_instruction_boundaries_cannot_be_removed_by_request(self):
         def worker(p,prompt,f,c):
             result=self.worker(p,prompt,f,c)
@@ -557,7 +530,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(monitor.pick(self.state),task["id"])
         self.assertEqual(monitor.resolve(task["id"][:8],self.state),task["id"])
         waiting=self.submit()
-        store.update(engine.task_dir(waiting["id"],self.state),status="waiting_for_resource")
+        store.update(engine.task_dir(waiting["id"],self.state),status="waiting_for_turn")
         self.assertEqual(monitor.pick(self.state),waiting["id"])
         text,_=monitor.render(waiting["id"],self.state)
         self.assertIn("QUEUED",text)

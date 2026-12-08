@@ -32,11 +32,10 @@ resume the same worker session, and every patch in review was verified on a fres
 [Stops keep the work](docs/CONTRACT.md#stops-keep-the-work).
 The default profile is provisional: it is not a claim of superiority or frontier token savings.
 
-When the execution slot is busy, Owen handles the wait. Keep the ID returned by
-`owen submit` and use `owen status TASK` or `owen wait TASK`.
-`waiting_for_resource` means the task is waiting for its turn to run. Tasks run in submission
-order within their class; normal jobs go ahead of experimental ones. See the [public
-contract](docs/CONTRACT.md#waiting-for-execution).
+Owen runs one task at a time, because it has one local model. Keep the ID returned by
+`owen submit` and use `owen status TASK` or `owen wait TASK`. `waiting_for_turn` means the task
+waits for the one before it. Owen does not coordinate with other programs: heavy work on the
+same machine slows the model. See the [public contract](docs/CONTRACT.md#waiting-for-execution).
 
 ## Folder map
 

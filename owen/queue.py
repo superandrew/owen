@@ -1,10 +1,15 @@
-"""Order waiting tickets and acquire the existing OS resource lock."""
+"""Owen runs one task at a time (one local model): order waiting tasks and hold the slot lock."""
 import os
 import time
 from pathlib import Path
 
-from . import store
+from . import config, store
 from .process import Cancelled
+
+
+def slot():
+    """The lock that lets one task run at a time; OWEN_QUEUE_LOCK can point tests elsewhere."""
+    return Path(os.environ.get("OWEN_QUEUE_LOCK", config.ROOT / "state/queue.lock"))
 
 
 def _directory(slot):

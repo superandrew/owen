@@ -18,7 +18,7 @@ def text_only(profile):
 
 
 def environment(home):
-    env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "TMPDIR", "OWEN_RESOURCE_LOCK", "OWEN_RESOURCE_TOKEN") if k in os.environ}
+    env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "TMPDIR") if k in os.environ}
     env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
                XDG_DATA_HOME=str(home / ".local/share"), XDG_CACHE_HOME=str(home / ".cache"),
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",

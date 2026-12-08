@@ -13,9 +13,9 @@ from datetime import datetime, timezone
 
 from . import config, engine, frontier, runtimes, store
 
-ACTIVE = {"queued", "waiting_for_resource", "preparing", "starting_model", "running", "checking",
+ACTIVE = {"queued", "waiting_for_turn", "preparing", "starting_model", "running", "checking",
           "verifying", "finalizing"}
-WAITING = {"queued", "waiting_for_resource"}
+WAITING = {"queued", "waiting_for_turn"}
 
 
 def _tasks(root=None):
