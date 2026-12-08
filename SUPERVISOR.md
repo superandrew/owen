@@ -1,6 +1,7 @@
 # Supervisor entry point
 
-Read docs/CONTRACT.md. It is the only operational contract for Claude, Codex and human callers.
-The old card-writing and model-routing procedures have been retired.
-Give the engine a software goal and acceptance, then review its result.
-Do not reconstruct the worker's implementation in your instructions.
+Read `owen contract` for the installed interface and its `delegation` guidance.
+Use `owen doctor` when the work depends on a specific input capability.
+Follow [Delegating and reviewing a task](docs/CONTRACT.md#delegating-and-reviewing-a-task)
+to choose the scope, write the request and verify the result independently.
+`docs/CONTRACT.md` is the operational contract for Claude, Codex and human callers.

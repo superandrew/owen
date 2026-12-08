@@ -1,3 +1,5 @@
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -9,6 +11,10 @@ from unittest.mock import patch
 
 from llmdev import engine, config, harnesses, store
 from llmdev.process import Cancelled, ExplorationLimit, execute, Limited
+
+def engine_events(folder):
+    return [json.loads(line) for line in (folder / "events.jsonl").read_text().splitlines()]
+
 
 class EngineTests(unittest.TestCase):
     def setUp(self):
@@ -188,7 +194,8 @@ class EngineTests(unittest.TestCase):
 
         with patch("llmdev.engine.runtimes.start", return_value=None), patch("llmdev.engine.harnesses.identity", return_value={}):
             result = self.work(task, worker)
-        self.assertEqual(result["failure_code"], "exploration_limit")
+        self.assertEqual(result["status"], "checkpoint")
+        self.assertEqual(result["stop_reason"], "exploration_limit")
         self.assertEqual(result["failure_phase"], "running")
         self.assertFalse(result["patch_available"])
         self.assertEqual(result["usage"]["observed_input_tokens"], 41)
@@ -204,19 +211,23 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(result["attempts"], [])
         self.assertEqual(Path(result["artifacts"]["setup_logs"][0]).read_text(), "missing verifier\n")
 
-    def test_running_opencode_worker_stops_at_exploration_limit(self):
+    def test_exploration_threshold_is_a_signal_and_the_budget_ends_in_checkpoint(self):
         task = self.submit()
         folder = engine.task_dir(task["id"], self.state)
         profile = store.read(folder / "profile.json")
-        store.atomic(folder / "profile.json", dict(profile, harness="opencode", exploration_timeout_s=1))
+        store.atomic(folder / "profile.json", dict(profile, harness="opencode", exploration_timeout_s=1, timeout_s=3))
         event = {"type": "tool_use", "part": {"tool": "read", "state": {"status": "completed"}}}
         fixture = f"import time; print({json.dumps(event)!r} + '\\n' + ({json.dumps(event)!r} + '\\n') * 17, flush=True); time.sleep(20)"
         with patch("llmdev.engine.runtimes.start", return_value=None), \
                 patch("llmdev.engine.harnesses.identity", return_value={}), \
                 patch("llmdev.engine.harnesses.command", return_value=([sys.executable, "-c", fixture], {})):
             result = engine.work(task["id"], self.state)
-        self.assertEqual(result["failure_code"], "exploration_limit")
-        self.assertLess(result["attempts"][0]["duration_s"], 8)
+        kinds = [e["kind"] for e in engine_events(folder)]
+        self.assertIn("exploration_threshold", kinds)
+        self.assertEqual(result["status"], "checkpoint")
+        self.assertEqual(result["stop_reason"], "time_budget")
+        self.assertGreaterEqual(result["attempts"][0]["duration_s"], 3)
+        self.assertLess(result["attempts"][0]["duration_s"], 10)
 
     def test_questions_are_returned(self):
         def worker(p,prompt,f,c):
@@ -226,6 +237,66 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(r["status"],"needs_input")
         self.assertTrue(r["questions"])
         self.assertFalse(list(engine.task_dir(r["id"],self.state).glob("check-*.log")))
+
+    def test_patch_with_independent_review_checks_can_be_verified_and_applied(self):
+        manual = "Compare the two frames at the same timecode."
+        original = "Verify that both rails are visible."
+
+        def worker(profile, prompt, folder, cancel):
+            self.worker(profile, prompt, folder, cancel)
+            report = {"summary": "Updated floor", "questions": [], "review_checks": [manual, original]}
+            (folder / "worker.log").write_text("LLMDEV_RESULT " + json.dumps(report) + "\n")
+            return 0, {"availability": "unavailable"}
+
+        task = self.submit(review_checks=[original])
+        result = self.work(task, worker)
+        self.assertEqual(result["status"], "awaiting_review")
+        self.assertTrue(result["checks_passed"])
+        self.assertEqual(result["review_checks"], [original, manual])
+        with self.assertRaisesRegex(ValueError, "--checks-verified"):
+            engine.review(task["id"], "approve", "Finished the comparison", self.state)
+        cli = config.ROOT / "bin/owen"
+        verified = subprocess.check_output(
+            [str(cli), "--state", str(self.state), "review", task["id"], "--decision", "approve",
+             "--checks-verified", "--note", "Compared the original and updated frames"], timeout=10)
+        self.assertTrue(json.loads(verified)["review_checks_verified"])
+        self.assertTrue(engine.apply(task["id"], self.state)["applied"])
+
+    def test_blocking_question_still_prevents_approval_even_with_a_patch(self):
+        def worker(profile, prompt, folder, cancel):
+            self.worker(profile, prompt, folder, cancel)
+            report = {"summary": "Partial fix", "questions": ["Which camera should change?"],
+                      "review_checks": "invalid optional field"}
+            (folder / "worker.log").write_text("LLMDEV_RESULT " + json.dumps(report) + "\n")
+            return 0, {"availability": "unavailable"}
+
+        task = self.submit(review_checks=["Review the image."])
+        result = self.work(task, worker)
+        self.assertEqual(result["status"], "needs_input")
+        self.assertTrue(result["patch_available"])
+        self.assertEqual(result["questions"], ["Which camera should change?"])
+        with self.assertRaises(ValueError):
+            engine.review(task["id"], "approve", "No decision yet", self.state, checks_verified=True)
+
+    def test_independent_review_cannot_bypass_a_failed_automated_check(self):
+        result = self.work(self.submit(checks=["false"], review_checks=["Review the frame."]))
+        self.assertEqual(result["status"], "failed")
+        self.assertFalse(result["checks_passed"])
+
+    def test_project_setup_can_be_configured_separately_and_is_inherited(self):
+        engine.configure_project(self.repo, setup=["touch runtime-data"])
+        engine.configure_project(self.repo, checks=["test -e runtime-data"])
+        task = engine.submit(self.repo, {"goal": "Change the value"}, profile_file=self.profile,
+                             root=self.state, background=False)
+
+        def worker(profile, prompt, folder, cancel):
+            self.assertTrue((folder / "workspace/runtime-data").is_file())
+            self.assertIn("Owen completed the configured project setup", prompt)
+            self.assertNotIn("touch runtime-data", prompt)
+            return self.worker(profile, prompt, folder, cancel)
+
+        self.assertEqual(self.work(task, worker)["status"], "awaiting_review")
+        self.assertFalse((self.repo / "runtime-data").exists())
 
     def test_cancel_before_start(self):
         t=self.submit();engine.cancel(t["id"],self.state)
@@ -259,12 +330,14 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(r["attempts"][0]["status"],"interrupted")
         self.assertIn("partial work",Path(r["artifacts"]["patch"]).read_text())
 
-    def test_timeout_during_checks_exports_latest_patch(self):
-        self.profile.write_text(self.profile.read_text().replace("timeout_s=10", "timeout_s=2"))
+    def test_check_timeout_keeps_the_candidate_and_does_not_revalidate(self):
+        self.profile.write_text(self.profile.read_text().replace("timeout_s=10", "timeout_s=10\ncheck_timeout_s=1"))
         task = self.submit(checks=["printf 'value = 3\\n' > module.py && exec sleep 10"])
         result = self.work(task)
         self.assertEqual(result["status"], "failed")
-        self.assertEqual(result["failure_code"], "timeout_with_patch")
+        self.assertEqual(result["failure_code"], "check_timeout")
+        self.assertEqual(result["failure_phase"], "checking")
+        self.assertFalse((engine.task_dir(task["id"], self.state) / "verify").exists())
         self.assertTrue(result["patch_available"])
         self.assertIsNone(result["checks_passed"])
         self.assertIn("+value = 3", Path(result["artifacts"]["patch"]).read_text())
@@ -445,6 +518,27 @@ class EngineTests(unittest.TestCase):
                 self.submit(**{key:"override"})
 
     # Monitor: read-only human views; they report what was observed and never invent consumption.
+
+    def test_list_watch_waits_for_new_tasks_and_prints_each_change_once(self):
+        from llmdev import cli
+
+        output = StringIO()
+        ticks = 0
+
+        def tick(interval):
+            nonlocal ticks
+            self.assertEqual(interval, 3)
+            ticks += 1
+            if ticks == 2:
+                self.submit(goal="New task after an idle period")
+            if ticks == 4:
+                raise KeyboardInterrupt
+
+        with redirect_stdout(output), patch("llmdev.monitor.time.sleep", side_effect=tick):
+            self.assertEqual(cli.main(["--state", str(self.state), "list", "--watch"]), 0)
+        self.assertEqual(output.getvalue().count("No tasks yet"), 1)
+        self.assertEqual(output.getvalue().count("New task after an idle period"), 1)
+        self.assertNotIn("\x1b[", output.getvalue())
 
     def test_stats_and_watch_on_finished_task(self):
         from llmdev import monitor

@@ -13,7 +13,8 @@ from datetime import datetime, timezone
 
 from . import config, engine, frontier, runtimes, store
 
-ACTIVE = {"queued", "waiting_for_resource", "preparing", "starting_model", "running", "checking", "finalizing"}
+ACTIVE = {"queued", "waiting_for_resource", "preparing", "starting_model", "running", "checking",
+          "verifying", "finalizing"}
 WAITING = {"queued", "waiting_for_resource"}
 
 
@@ -54,6 +55,23 @@ def render_list(root=None, limit=30):
         out.append(f"{when:<11} {t['id'][:8]:<8} {state[:16]:<16} {Path(t.get('source_repo', '?')).name[:16]:<16} "
                    + (t.get("goal") or "").replace("\n", " ")[:70])
     return "\n".join(out) if rows else "No tasks yet"
+
+
+def watch_list(root=None):
+    """Follow task changes, including new submissions after an idle period."""
+    tty = sys.stdout.isatty()
+    previous = None
+    try:
+        while True:
+            text = render_list(root)
+            if text != previous:
+                if tty:
+                    sys.stdout.write("\x1b[H\x1b[2J")
+                print(text, flush=True)
+                previous = text
+            time.sleep(3)
+    except KeyboardInterrupt:
+        return 0
 
 
 def queue(root=None):
@@ -213,6 +231,12 @@ def render(task_id, root=None):
         out.append(f"== ended: {t.get('status')}   patch: {patch}")
         if t.get("reason"):
             out.append(f"   {t.get('failure_code') or t.get('failure_phase') or 'reason'}   {t['reason']}")
+        if t.get("questions"):
+            out.append("   Questions blocking this task")
+            out.extend(f"   - {question}" for question in t["questions"])
+        if t.get("review_checks") and not t.get("review_checks_verified"):
+            out.append("   Independent review checks")
+            out.extend(f"   - {check}" for check in t["review_checks"])
     return "\n".join(out), t.get("status") in ACTIVE
 
 

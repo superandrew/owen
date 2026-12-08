@@ -15,7 +15,7 @@ The older llm-dev command remains a compatibility alias and shares exactly the
 same configuration, saved tasks, active profile and GPU queue.
 
 Follow the work
-  list                tasks, newest last
+  list [--watch]      tasks, newest last, with optional live refresh
   watch [TASK]        live view (default: the task at work, then waiting tasks)
   stats               all tasks: time, outcome, local and frontier tokens
 
@@ -27,7 +27,9 @@ Tasks
   status [TASK]       task state as JSON
   wait [TASK]         wait until the task ends
   events [TASK]       the task's event log
-  cancel TASK         stop a task
+  cancel TASK         stop a task and end it
+  checkpoint TASK     ask a running task to stop at its next safe point and keep its work
+  continue TASK       resume a checkpoint or needs_input task in the same session (--note)
   review TASK         approve or reject the patch (--decision, --note)
   apply TASK          apply an approved patch to the source repository
 
@@ -35,7 +37,7 @@ Setup
   contract            the public JSON contract
   doctor              installed tools and the selected profile
   profiles            the selected execution profile
-  configure-project   acceptance checks for a repository (--repo, --check)
+  configure-project   setup or acceptance checks for a repository (--repo, --setup, --check)
   adopt / rollback    change or restore the production profile
   resource / resource-status   run a job under the shared GPU lock, or show it
 
@@ -72,17 +74,24 @@ def main(argv=None):
     q.add_argument("task", nargs="?")
     q.add_argument("--once", action="store_true", help="Print one frame and exit")
     q.add_argument("--interval", type=float, default=3.0)
-    sub.add_parser("list", help="Tasks, newest last: when, id, state, repo, goal")
+    q = sub.add_parser("list", help="Tasks, newest last: when, id, state, repo, goal")
+    q.add_argument("--watch", action="store_true", help="Refresh every 3 seconds until interrupted")
     q = sub.add_parser("stats", help="Table of all tasks with time, outcome and local tokens")
     q.add_argument("--json", action="store_true")
+    q = sub.add_parser("checkpoint", help="Stop a running task at its next safe point, keeping its work")
+    q.add_argument("task")
+    q = sub.add_parser("continue", help="Resume a checkpoint or needs_input task in the same worker session")
+    q.add_argument("task")
+    q.add_argument("--note", help="Guidance or answer for the worker; recorded with the task")
     q = sub.add_parser("review")
     q.add_argument("task")
     q.add_argument("--decision", choices=("approve", "reject"), required=True)
     q.add_argument("--note", required=True)
+    q.add_argument("--checks-verified", action="store_true", help="Confirm the independent review checks")
     q = sub.add_parser("configure-project")
     q.add_argument("--repo", required=True)
-    q.add_argument("--check", action="append", required=True)
-    q.add_argument("--setup", action="append", default=[])
+    q.add_argument("--check", action="append")
+    q.add_argument("--setup", action="append")
     q = sub.add_parser("resource")
     q.add_argument("--label", default="external job")
     q.add_argument("command", nargs=argparse.REMAINDER)
@@ -103,6 +112,8 @@ def main(argv=None):
         elif args.action in ("status", "wait", "events"):
             args.task = monitor.newest(args.state)
         if args.action == "list":
+            if args.watch:
+                return monitor.watch_list(args.state)
             print(monitor.render_list(args.state))
             return 0
         if args.action == "watch":
@@ -127,7 +138,12 @@ def main(argv=None):
         elif args.action == "_work":
             result = engine.work(args.task, args.worker_state or args.state)
         elif args.action == "review":
-            result = engine.review(args.task, args.decision, args.note, args.state)
+            result = engine.review(args.task, args.decision, args.note, args.state,
+                                   checks_verified=args.checks_verified)
+        elif args.action == "checkpoint":
+            result = engine.request_checkpoint(args.task, args.state)
+        elif args.action == "continue":
+            result = engine.continue_task(args.task, args.note, args.state)
         elif args.action in ("status", "cancel", "apply"):
             result = getattr(engine, args.action)(args.task, args.state)
         elif args.action == "wait":
@@ -149,25 +165,50 @@ def main(argv=None):
                                   "acceptance": "observable outcomes, not implementation",
                                   "context": "optional background needed to understand the task",
                                   "checks": "nonempty command list, or configured outside the project via configure-project",
+                                  "review_checks": "optional independent checks for the reviewer, described in text",
                                   "allow_empty": "optional boolean for verification-only tasks; defaults to false",
                                   "setup": "optional explicit project setup commands",
                                   "allowed_paths": "optional repository-relative patterns",
                                   "protected_paths": "additional repository-relative patterns to protect; agent instructions are already protected"},
                       "flow": ["submit", "status/wait/events", "review", "apply"],
+                      "stops": {
+                          "principle": "A stop never discards work. Budgets end in review or in a resumable checkpoint, not in a failure.",
+                          "time_budget": "At timeout_s the worker stops after its current model step (at most stop_grace_s later). A clean patch is verified once in a fresh clone of the base commit: if setup and checks pass and the tree is unchanged by them, the task goes to awaiting_review with stop_reason and verified_clean_clone; otherwise it becomes checkpoint.",
+                          "exploration_threshold": "An event for the supervisor when the worker explored past exploration_timeout_s without changes. It does not stop the worker.",
+                          "checkpoint": "Request with checkpoint TASK. The worker stops at its next safe point; workspace, patch and session are kept. A verified patch at a requested checkpoint can be reviewed as is, or the task continued.",
+                          "continue": "continue TASK [--note TEXT] resumes the same worker session in the same workspace with a new time budget. The note is recorded in guidance with its author. needs_input requires a note that answers the questions.",
+                          "finished": "A worker that finishes with green checks is verified the same way in a fresh clone before awaiting_review; if the clean clone disagrees the task becomes checkpoint with stop_reason clean_clone_failed. Files created by project setup are listed in setup_outputs and kept out of the patch.",
+                          "session": "A continued run must reopen the recorded session; otherwise it stops as checkpoint with stop_reason session_mismatch or session_unconfirmed.",
+                          "failures": "failed is reserved for setup failures, policy violations (forbidden paths, worker commits), check timeouts, failing checks after the worker reported completion, and infrastructure errors."
+                      },
+                      "delegation": {
+                          "scope": "Group work around an outcome you can verify. If a necessary prerequisite cannot be staged, resolve it before submitting or split at that dependency.",
+                          "brief": "Give Owen the observed behavior, the smallest useful reproduction, the desired outcome and what must stay intact. Leave implementation and tests to the worker.",
+                          "verification": "Run a focused check on the prepared base. Give Owen a runnable check for feedback. Put independent or visual verification in review_checks and use doctor to identify available input capabilities.",
+                          "retry": "Inspect the failure phase, logs and patch. Retry after a concrete improvement to evidence, setup, checks, scope or a demonstrated capability. If no such change is available, clarify the requirement or take over."
+                      },
                       "scheduling": {
                           "queued": "Task accepted and pending dispatch",
                           "waiting_for_resource": "Task waiting for the shared execution slot",
                           "order": "Jobs run in submission order within their class. Regular tasks and renders go ahead of waiting experiments.",
                           "follow": "Use status or wait with the task ID returned by submit"
                       },
-                      "questions": "Returned as needs_input with specific questions when reported by the worker",
+                      "input_capabilities": {
+                          "source": "Read doctor.input_capabilities for the installed profile",
+                          "text": "Text is accepted",
+                          "images": "false means unavailable; null means unverified. For either, supply textual evidence and assign visual verification to review_checks if needed."
+                      },
+                      "questions": "Blocking questions are returned as needs_input",
+                      "review_checks": "Independent checks stay in awaiting_review after automated checks pass. Confirm with review --checks-verified and a note.",
                       "failure_codes": {
                           "no_changes": "The task required a patch and produced none",
                           "setup_failed": "A project setup command failed before model execution; see artifacts.setup_logs",
-                          "exploration_limit": "OpenCode exhausted the exploration budget without changes",
+                          "exploration_limit": "Legacy: no longer produced; the exploration threshold is an event and budgets end in checkpoint",
                           "vision_unavailable": "The active model rejected image input",
                           "timeout": "Execution time exceeded without a confirmed patch",
-                          "timeout_with_patch": "Execution time exceeded; inspect artifacts.patch and revalidate before use"
+                          "timeout_with_patch": "Execution time exceeded outside the worker phase; inspect artifacts.patch and revalidate before use",
+                          "check_timeout": "An acceptance check ran past check_timeout_s after the worker finished; the candidate patch is kept",
+                          "policy_violation": "At a stop, the patch touched forbidden paths or the worker committed"
                       },
                       "diagnostics": {
                           "queue_s": "Seconds waiting for the shared execution slot",
@@ -194,6 +235,9 @@ def main(argv=None):
         if isinstance(result, dict) and "status" in result and args.action != "_work":
             visible = {"schema","id","status","goal","source_repo","base_commit","created_at","updated_at",
                        "finished_at","finalized","result_status","summary","questions","report_available","checks_passed","empty_diff",
+                       "review_checks","review_checks_verified",
+                       "stop_reason","verified_clean_clone","setup_outputs","verification","patch_sha256","session_id","observed_session_id",
+                       "guidance","exploration_threshold_s",
                        "reason","failure_code","failure_phase","queue_s","patch_available","changed_paths","forbidden_paths","worker_committed","artifacts","checks",
                        "usage","supervisor_usage","attempts","memory","machine_before","machine_after","server_reused","native_metrics","execution_s","approved","review_note","applied",
                        "apply_note","savings","engine_version","engine_build","wait_timed_out"}

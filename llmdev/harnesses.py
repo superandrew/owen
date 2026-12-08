@@ -26,7 +26,7 @@ def environment(home):
     return env
 
 
-def command(profile, prompt, folder, *, opencode_version=None):
+def command(profile, prompt, folder, *, opencode_version=None, session=None):
     m = profile["model_spec"]
     name, url = m["model"], profile["base_url"]
     harness = profile["harness"]
@@ -49,7 +49,10 @@ def command(profile, prompt, folder, *, opencode_version=None):
                       "for independent review. Use text output from tools and report any required "
                       "verification that you cannot perform.\n\n" + prompt)
         extra["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
-        cmd = ["opencode", "run", "--standalone", "--model", f"local/{name}", "--format", "json", "--auto", prompt]
+        cmd = ["opencode", "run", "--standalone", "--model", f"local/{name}", "--format", "json", "--auto"]
+        if session:
+            cmd += ["--session", session]
+        cmd.append(prompt)
     elif harness == "qwen":
         cmd = ["qwen", "--auth-type", "openai", "--openai-base-url", url,
                "--openai-api-key", "local", "--model", name, "--approval-mode", "yolo", "--output-format", "json",
@@ -84,7 +87,13 @@ def events(text):
             yield event
 
 
-def exploration_guard(log, seconds, has_changes):
+def exploration_guard(log, seconds, has_changes, on_threshold=None):
+    """Report, once, that the worker explored past the threshold without changing the workspace.
+
+    The threshold is a signal for the supervisor, not a verdict: the worker keeps going until
+    the wall-time budget, a requested checkpoint or a cancel (8 Dec review in owen-review.md).
+    Without on_threshold the old behaviour remains available: raise ExplorationLimit.
+    """
     next_check = seconds
     log_size = 0
     done = False
@@ -105,18 +114,64 @@ def exploration_guard(log, seconds, has_changes):
             if event.get("type") == "tool_use" and isinstance(state, dict) and state.get("status") == "completed":
                 completed_calls += 1
         if completed_calls >= EXPLORATION_MIN_TOOLS:
+            done = True
             if has_changes():
-                done = True
-            else:
-                raise ExplorationLimit(
-                    f"No workspace changes after {round(elapsed)} s and {completed_calls} completed tool calls"
-                )
+                return
+            message = f"No workspace changes after {round(elapsed)} s and {completed_calls} completed tool calls"
+            if on_threshold is None:
+                raise ExplorationLimit(message)
+            on_threshold(round(elapsed), completed_calls, message)
 
     return watch
 
 
-def run(profile, prompt, folder, cancel, *, has_changes=None, opencode_version=None):
-    cmd, extra = command(profile, prompt, folder, opencode_version=opencode_version)
+def step_boundary(log):
+    """True when the OpenCode worker is between model steps (none open), read from its JSON log.
+
+    The log is parsed incrementally from the last complete line, so the known state survives
+    arbitrarily long tool output lines (Codex review, 8 Dec).
+    """
+    state = {"offset": 0, "open": False}
+
+    def at_boundary():
+        try:
+            size = log.stat().st_size
+        except FileNotFoundError:
+            return not state["open"]
+        if size < state["offset"]:  # a new log replaced the old one
+            state.update(offset=0, open=False)
+        if size > state["offset"]:
+            with log.open("rb") as stream:
+                stream.seek(state["offset"])
+                chunk = stream.read(size - state["offset"])
+            end = chunk.rfind(b"\n")
+            if end >= 0:
+                for event in events(chunk[:end + 1].decode(errors="replace")):
+                    kind = event.get("type")
+                    if kind == "step_start":
+                        state["open"] = True
+                    elif kind in ("step_finish", "error"):
+                        state["open"] = False
+                state["offset"] += end + 1
+        return not state["open"]
+
+    return at_boundary
+
+
+def session_id(log):
+    """The OpenCode session recorded in a worker log, or None."""
+    if not log.is_file():
+        return None
+    for event in events(log.read_text(errors="replace")):
+        sid = event.get("sessionID")
+        if isinstance(sid, str) and sid:
+            return sid
+    return None
+
+
+def run(profile, prompt, folder, cancel, *, has_changes=None, opencode_version=None,
+        stop_requested=None, on_threshold=None, session=None):
+    cmd, extra = command(profile, prompt, folder, opencode_version=opencode_version, session=session)
     home = folder / "worker-home"
     home.mkdir(exist_ok=True)
     env = environment(home)
@@ -124,10 +179,14 @@ def run(profile, prompt, folder, cancel, *, has_changes=None, opencode_version=N
     log = folder / "worker.log"
     exploration_s = profile.get("exploration_timeout_s", 0)
     guard = None
-    if profile["harness"] == "opencode" and exploration_s and has_changes is not None and not has_changes():
-        guard = exploration_guard(log, exploration_s, has_changes)
+    opencode = profile["harness"] == "opencode"
+    if opencode and exploration_s and has_changes is not None and not has_changes():
+        guard = exploration_guard(log, exploration_s, has_changes, on_threshold)
     code = execute(cmd, str(folder / "workspace"), env, log,
-                   profile["timeout_s"], cancel, profile["max_log_bytes"], watch=guard)
+                   profile["timeout_s"], cancel, profile["max_log_bytes"], watch=guard,
+                   stop_requested=stop_requested,
+                   at_boundary=step_boundary(log) if opencode else None,
+                   grace=profile.get("stop_grace_s", 300))
     return code, observed_usage(profile, folder)
 
 

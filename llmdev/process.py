@@ -19,34 +19,56 @@ class ExplorationLimit(Limited):
     pass
 
 
+class StopRequested(Limited):
+    """The supervisor asked for a checkpoint; the worker stopped at a safe boundary."""
+
+
 def stop_group(proc):
     try:
         os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
         proc.wait(timeout=3)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        proc.wait(timeout=3)
+        pass
+    # The leader can exit before a child that ignores SIGTERM.
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
+    proc.wait(timeout=3)
 
 
 def execute(command, cwd, env, log, timeout, cancelled=lambda: False,
-            max_log_bytes=20000000, *, watch=None):
+            max_log_bytes=20000000, *, watch=None, stop_requested=None, at_boundary=None, grace=0):
+    """Run command; stop on cancel at once, on budget or request at a safe boundary.
+
+    With at_boundary, a budget or requested stop waits until at_boundary() is true (the
+    worker finished a step) for at most grace seconds, so work in progress is not cut.
+    """
     with Path(log).open("wb") as stream:
         proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                 stdout=stream, stderr=subprocess.STDOUT,
                                 start_new_session=True)
         started = time.monotonic()
+        pending = None
         try:
             while proc.poll() is None:
                 if cancelled():
                     raise Cancelled("Task cancelled")
                 elapsed = time.monotonic() - started
-                if elapsed > timeout:
-                    raise TimedOut("Wall time budget exceeded")
+                if pending is None:
+                    if elapsed > timeout:
+                        pending = (TimedOut("Wall time budget exceeded"), elapsed)
+                    elif stop_requested is not None and stop_requested():
+                        pending = (StopRequested("Checkpoint requested"), elapsed)
+                if pending is not None:
+                    exc, since = pending
+                    if at_boundary is None or elapsed - since > grace:
+                        raise exc
+                    if at_boundary():
+                        raise exc
                 if stream.tell() > max_log_bytes:
                     raise Limited("Log size budget exceeded")
                 if watch is not None:

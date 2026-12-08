@@ -61,7 +61,7 @@ e la coda GPU:
 | `owen contract` | Per sapere quali richieste e risultati supporta la versione che stai usando. |
 | `owen doctor` | Per controllare gli strumenti disponibili e il profilo attivo. |
 | `owen submit --repo PERCORSO --request FILE.json` | Per avviare un lavoro in background e ricevere l’ID. |
-| `owen list` o `owen watch ID` | Per vedere i lavori o seguire quello che ti interessa. |
+| `owen list --watch` o `owen watch ID` | Per seguire la lista dei lavori o vederne uno in dettaglio. |
 | `owen status ID` o `owen wait ID` | Per leggere lo stato o aspettare la fine. |
 | `owen cancel ID` | Per chiedere di fermare quel lavoro, anche se sta ancora aspettando. |
 

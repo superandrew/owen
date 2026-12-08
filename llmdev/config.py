@@ -48,6 +48,8 @@ def resolve(name=None, config=None):
     for key, default, low, high in (("timeout_s", 1200, 1, 14400),
                                    ("startup_timeout_s", 180, 1, 1800),
                                    ("exploration_timeout_s", 480, 0, 14400),
+                                   ("stop_grace_s", 300, 0, 1800),
+                                   ("check_timeout_s", 300, 1, 3600),
                                    ("max_attempts", 1, 1, 2),
                                    ("max_output_tokens", 131072, 1, 262144),
                                    ("max_log_bytes", 20000000, 1024, 100000000)):

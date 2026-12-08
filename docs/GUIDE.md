@@ -54,7 +54,7 @@ compatible alias and shares the same configuration, saved tasks, profile and GPU
 | `owen contract` | See what the version you are running supports. |
 | `owen doctor` | Check available tools and the active profile. |
 | `owen submit --repo PATH --request FILE.json` | Submit a task in the background and get its ID. |
-| `owen list` or `owen watch ID` | See your tasks or follow one live. |
+| `owen list --watch` or `owen watch ID` | Follow the task list or follow one task in detail. |
 | `owen status ID` or `owen wait ID` | Get a status update or wait for the outcome. |
 | `owen cancel ID` | Ask Owen to stop a task, including one that is still waiting. |
 

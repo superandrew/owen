@@ -9,10 +9,25 @@ import time
 import uuid
 
 from . import config, frontier, harnesses, runtimes, store, resources, queue, __version__
-from .process import execute, Cancelled, ExplorationLimit, TimedOut, stop_group
+from .process import execute, Cancelled, ExplorationLimit, Limited, StopRequested, TimedOut, stop_group
 
-TERMINAL = {"needs_input", "awaiting_review", "approved", "rejected", "failed", "cancelled"}
+# checkpoint: the worker stopped (budget or request) without a verified patch; work and
+# session are kept and the supervisor decides: continue (optionally with a note) or cancel.
+TERMINAL = {"needs_input", "awaiting_review", "approved", "rejected", "failed", "cancelled", "checkpoint"}
+RESUMABLE = {"checkpoint", "needs_input"}
 SCHEMA = 1
+
+
+class SessionMismatch(Limited):
+    """A continued run did not reopen the recorded OpenCode session."""
+
+
+class SessionUnconfirmed(SessionMismatch):
+    """A continued run produced no session identity, so the resume is not confirmed."""
+
+
+def sha256_file(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def git(repo, *args):
@@ -23,16 +38,22 @@ def git(repo, *args):
     return p.stdout
 
 
+def validate_lines(value, field, *, required=False):
+    if (not isinstance(value, list) or (required and not value)
+            or any(not isinstance(item, str) or not item.strip() for item in value)):
+        description = "a nonempty list" if required else "a list"
+        raise ValueError(f"{field} must be {description} of nonempty strings")
+    return value
+
+
 def validate(request):
     if not isinstance(request, dict) or not isinstance(request.get("goal"), str) or not request["goal"].strip():
         raise ValueError("Request needs a nonempty goal")
     unknown = set(request) - {"goal", "acceptance", "checks", "setup", "allowed_paths", "protected_paths", "context",
-                              "allow_empty"}
+                              "allow_empty", "review_checks"}
     if unknown:
         raise ValueError("Unknown request fields: " + ", ".join(sorted(unknown)))
-    checks = request.get("checks")
-    if not isinstance(checks, list) or not checks or any(not isinstance(s, str) or not s.strip() for s in checks):
-        raise ValueError("Request needs nonempty acceptance check commands")
+    validate_lines(request.get("checks"), "checks", required=True)
     for field in ("allowed_paths", "protected_paths"):
         paths = request.get(field, ["**"] if field == "allowed_paths" else [])
         if not isinstance(paths, list) or any(not isinstance(s, str) or s.startswith("/") or ".." in Path(s).parts for s in paths):
@@ -46,18 +67,24 @@ def validate(request):
                  ".claude/*", "**/.claude/*", ".codex/*", "**/.codex/*",
                  ".agents/*", "**/.agents/*", ".cursor/*", "**/.cursor/*"]
     request["protected_paths"] = sorted(set(request["protected_paths"] + mandatory))
-    setup = request.get("setup", [])
-    if not isinstance(setup, list) or any(not isinstance(s,str) or not s.strip() for s in setup):
-        raise ValueError("setup must contain nonempty commands")
-    request["setup"] = setup
+    request["setup"] = validate_lines(request.get("setup", []), "setup")
+    if "review_checks" in request:
+        validate_lines(request["review_checks"], "review_checks")
     return request
 
 
-def configure_project(repo, checks, setup=None):
+def configure_project(repo, checks=None, setup=None):
     repo = Path(repo).expanduser().resolve()
-    settings = validate({"goal": "project defaults", "checks": checks, "setup": setup or []})
-    settings.pop("goal")
-    store.atomic(config.project_path(repo), settings)
+    if checks is None and setup is None:
+        raise ValueError("Supply checks, setup, or both")
+    path = config.project_path(repo)
+    with store.lock(path.with_suffix(".lock")):
+        settings = store.read(path) if path.is_file() else {}
+        if checks is not None:
+            settings["checks"] = validate_lines(checks, "checks", required=True)
+        if setup is not None:
+            settings["setup"] = validate_lines(setup, "setup")
+        store.atomic(path, settings)
     return {"repository": str(repo), "stored_outside_project": True}
 
 
@@ -102,6 +129,7 @@ def submit(repo, request, profile=None, profile_file=None, root=None, background
     base = git(repo, "rev-parse", "HEAD").decode().strip()
     meta = {"schema": SCHEMA, "id": task_id, "status": "queued", "created_at": store.stamp(),
             "updated_at": store.stamp(), "source_repo": str(repo), "base_commit": base,
+            "review_checks": request.get("review_checks", []),
             "engine_version": __version__, "engine_build": build_identity(),
             "profile_sha256": hashlib.sha256((folder / "profile.json").read_bytes()).hexdigest(),
             "goal": request["goal"], "profile": resolved["name"], "harness": resolved["harness"],
@@ -113,6 +141,12 @@ def submit(repo, request, profile=None, profile_file=None, root=None, background
                           "log": str(folder / "worker.log")}}
     store.atomic(folder / "task.json", meta)
     store.event(folder, "submitted")
+    _dispatch(folder, task_id, root, meta["experimental"], background=background, enqueue=enqueue, locked=False)
+    return meta
+
+
+def _dispatch(folder, task_id, root, experimental, *, background, enqueue, locked):
+    """Queue a task for a worker process (background) or for an inline work() call (enqueue)."""
     if background:
         with (folder / "engine.log").open("ab") as log:
             env = os.environ.copy()
@@ -124,33 +158,55 @@ def submit(repo, request, profile=None, profile_file=None, root=None, background
                                         stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
             try:
-                with store.lock(folder / "task.lock"):
-                    proc = queue.enqueue(resources.path(), task_id, meta["experimental"], launch)
-                    store.update(folder, worker_pid=proc.pid)
+                if locked:
+                    proc = queue.enqueue(resources.path(), task_id, experimental, launch)
+                else:
+                    with store.lock(folder / "task.lock"):
+                        proc = queue.enqueue(resources.path(), task_id, experimental, launch)
+                store.update(folder, worker_pid=proc.pid)
             except Exception as exc:
                 store.update(folder, status="failed", reason=str(exc), finished_at=store.stamp(), finalized=True)
                 raise
     elif enqueue:
         try:
-            queue.enqueue(resources.path(), task_id, meta["experimental"])
+            queue.enqueue(resources.path(), task_id, experimental)
         except Exception as exc:
             store.update(folder, status="failed", reason=str(exc), finished_at=store.stamp(), finalized=True)
             raise
-    return meta
 
 
 def prompt_for(request):
-    return ("Complete the software task described below. Read this repository and its instructions. "
+    brief = {key: value for key, value in request.items() if key != "setup"}
+    preparation = ("Owen completed the configured project setup. Use the prepared workspace. "
+                   if request.get("setup") else "")
+    return (preparation + "Complete the software task described below. Read this repository and its instructions. "
             "Choose and implement the solution and meaningful tests yourself. "
             "Do not submit Owen tasks recursively, commit, change Git configuration, weaken existing checks, "
             "or edit protected paths. Work only in this workspace. Do not install or update global tools "
             "or download model weights; keep any task dependencies project-local. "
-            "If a necessary requirement or prerequisite for verification is missing, "
-            "stop and state the specific question in your final response. "
+            "Use the supplied automated checks and prepared tools. Start with the narrowest relevant code "
+            "and validate a small candidate when that can answer the question. "
+            "Questions are only for missing requirements or prerequisites that prevent implementation or "
+            "the automated checks. If blocked, state the concrete question and stop. "
+            "Independent checks assigned to the reviewer in review_checks belong to the reviewer. "
+            "Report any further checks the reviewer should perform as review_checks, and continue the "
+            "implementation and automated checks when you have enough information. "
             "End the final response with one line starting LLMDEV_RESULT followed by a JSON object "
-            "with summary (text) and questions (list of text). This is reporting metadata, not source code. "
+            "with summary (text), questions (list of blocking questions), and optional review_checks "
+            "(list of independent verifications for the reviewer). This is reporting metadata, not source code. "
             "Run the acceptance checks. Report what changed, verification, limitations, and any question.\n\n"
-            + json.dumps(request, ensure_ascii=False, indent=2))
+            + json.dumps(brief, ensure_ascii=False, indent=2))
+
+
+def continuation_prompt(continuation):
+    note = (continuation.get("note") or "").strip()
+    head = ("Owen resumed this session after a checkpoint. The workspace is exactly as you left it. "
+            if continuation.get("reason") != "needs_input" else
+            "Owen resumed this session with the supervisor's answer. ")
+    guidance = f"Supervisor note:\n{note}\n\n" if note else ""
+    return (head + guidance +
+            "Continue the same task under the same rules. Make the change, run the acceptance checks, "
+            "and end the final response with the LLMDEV_RESULT line as before.")
 
 
 def collect(folder, base):
@@ -161,6 +217,25 @@ def collect(folder, base):
     head = git(workspace, "rev-parse", "HEAD").decode().strip()
     (folder / "diff.patch").write_bytes(diff)
     return [s for s in paths if s], head
+
+
+def exclude_setup_outputs(tree):
+    """Keep files that project setup created out of the patch (they are environment, not work).
+
+    Untracked paths present right after setup are added to the clone's own info/exclude, anchored,
+    so the worker's diff and the clean-clone verification leave them out in the same way.
+    """
+    created = git(tree, "ls-files", "-z", "--others", "--exclude-standard", "--directory").decode().split("\0")
+    created = [p for p in created if p]
+    if not created:
+        return []
+    exclude = Path(tree) / git(tree, "rev-parse", "--git-path", "info/exclude").decode().strip()
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["# Created by Owen project setup"] + ["/" + "".join("\\" + c if c in "*?[]!#\\" else c for c in p)
+                                                   for p in created]
+    with exclude.open("a") as stream:
+        stream.write("\n" + "\n".join(lines) + "\n")
+    return created
 
 
 def forbidden_paths(changed, request):
@@ -223,6 +298,7 @@ def _work(task_id, root=None, run_harness=None):
         old_lock = os.environ.get("LLMDEV_RESOURCE_LOCK")
         waiting_since = time.monotonic()
         started = None
+        session = None
         try:
             store.update(folder, status="waiting_for_resource", worker_pid=os.getpid())
             resource = resources.path()
@@ -232,13 +308,20 @@ def _work(task_id, root=None, run_harness=None):
             os.environ["LLMDEV_RESOURCE_LOCK"] = str(resource)
             store.update(folder, status="preparing", queue_s=round(time.monotonic()-waiting_since, 3))
             workspace = folder / "workspace"
-            git(folder, "clone", "--quiet", "--no-local", "--no-hardlinks",
-                meta["source_repo"], str(workspace))
-            git(workspace, "checkout", "--quiet", "--detach", meta["base_commit"])
+            continuation = meta.get("continuation")
+            if continuation:
+                # A continued task keeps its workspace, setup and session as the worker left them.
+                store.update(folder, continuation=None)
+                if not workspace.is_dir():
+                    raise RuntimeError("Continued task has no workspace")
+            else:
+                git(folder, "clone", "--quiet", "--no-local", "--no-hardlinks",
+                    meta["source_repo"], str(workspace))
+                git(workspace, "checkout", "--quiet", "--detach", meta["base_commit"])
             home = folder / "worker-home"
             home.mkdir(exist_ok=True)
             setup_logs = []
-            for i, setup in enumerate(request["setup"]):
+            for i, setup in enumerate([] if continuation else request["setup"]):
                 logfile = folder / f"setup-{i}.log"
                 setup_logs.append(str(logfile))
                 store.update(folder, artifacts=dict(meta["artifacts"], setup_logs=setup_logs))
@@ -249,35 +332,51 @@ def _work(task_id, root=None, run_harness=None):
                     return store.update(folder, status="failed", failure_code="setup_failed",
                                         failure_phase="preparing", reason=f"Project setup step {i + 1} exited with code {rc}",
                                         finished_at=store.stamp())
+            if request["setup"] and not continuation:
+                store.update(folder, setup_outputs=exclude_setup_outputs(workspace))
             identity = harnesses.identity(profile, folder)
             opencode_version = identity.get("tools", {}).get("opencode", {}).get("version")
             store.update(folder, tool_identity=identity, status="starting_model")
             proc = runtimes.start(profile, folder, cancel)
             store.update(folder, server_reused=proc is None, machine_before=machine_snapshot())
-            for attempt in range(1, profile["max_attempts"] + 1):
+            first = len(store.read(folder / "task.json")["attempts"]) + 1
+            for attempt in range(first, first + profile["max_attempts"]):
                 if cancel():
                     raise Cancelled("Task cancelled")
                 store.update(folder, status="running")
-                store.event(folder, "attempt_started", attempt=attempt)
+                resume = continuation if continuation and attempt == first else None
+                session = resume.get("session") if resume else None
+                store.event(folder, "attempt_started", attempt=attempt, **({"resumed_session": session} if session else {}))
                 started = time.monotonic()
                 meta = store.read(folder / "task.json")
                 attempts = meta["attempts"] + [{"attempt": attempt, "status": "running", "started_at": store.stamp(),
-                                               "usage": {"availability": "unavailable"}}]
+                                               "usage": {"availability": "unavailable"},
+                                               **({"resumed_session": session, "note": bool(resume.get("note"))}
+                                                  if resume else {})}]
                 store.update(folder, attempts=attempts)
-                (folder / "worker.log").unlink(missing_ok=True)
-                prompt = prompt_for(request)
+                if (folder / "worker.log").exists():
+                    # Keep every segment of the conversation; worker.log is always the current one.
+                    os.replace(folder / "worker.log", folder / f"worker-{attempt - 1}.log")
+                prompt = continuation_prompt(resume) if resume else prompt_for(request)
                 if run_harness is None:
                     def has_changes():
                         return bool(git(workspace, "status", "--porcelain", "--untracked-files=all").strip())
 
+                    def threshold(elapsed, calls, message):
+                        store.event(folder, "exploration_threshold", elapsed_s=elapsed, tool_calls=calls, note=message)
+                        store.update(folder, exploration_threshold_s=elapsed)
+
                     code, usage = harnesses.run(profile, prompt, folder, cancel,
                                                 has_changes=None if request.get("allow_empty") else has_changes,
-                                                opencode_version=opencode_version)
+                                                opencode_version=opencode_version,
+                                                stop_requested=lambda: (folder / "checkpoint").exists(),
+                                                on_threshold=threshold, session=session)
                 else:
                     code, usage = run_harness(profile, prompt, folder, cancel)
+                _record_session(folder, profile, session)
                 changed, head = collect(folder, meta["base_commit"])
                 forbidden = forbidden_paths(changed, request)
-                final = final_response(folder)
+                final = final_response(folder, request.get("review_checks", ()))
                 store.update(folder, **final)
                 if harnesses.vision_rejected(profile, folder / "worker.log"):
                     attempts[-1].update(status="finished", harness_returncode=code, usage=usage,
@@ -303,11 +402,9 @@ def _work(task_id, root=None, run_harness=None):
                 store.update(folder, status="checking", attempts=attempts, usage=total_usage(attempts), checks=checks)
                 for i, check in enumerate(request["checks"]):
                     logfile = folder / f"check-{attempt}-{i}.log"
-                    remaining = profile["timeout_s"] - (time.monotonic() - started)
-                    if remaining <= 0:
-                        raise TimedOut("Attempt wall time budget exceeded")
+                    # Checks have their own budget: a worker that finished late still gets its checks run.
                     rc = execute(["/bin/sh", "-c", check], str(workspace), harnesses.environment(folder / "worker-home"),
-                                 logfile, min(300, remaining), cancel, profile["max_log_bytes"])
+                                 logfile, profile.get("check_timeout_s", 300), cancel, profile["max_log_bytes"])
                     checks.append({"command": check, "returncode": rc, "log": str(logfile)})
                     store.update(folder, checks=checks)
                 # Checks can change files as well.
@@ -322,10 +419,6 @@ def _work(task_id, root=None, run_harness=None):
                              changed_paths=changed, forbidden_paths=forbidden, worker_committed=head != meta["base_commit"],
                              empty_diff=not changed, patch_available=bool(changed))
                 store.event(folder, "attempt_finished", **row)
-                final = final_response(folder)
-                store.update(folder, **final)
-                if final.get("questions"):
-                    return store.update(folder, status="needs_input", finished_at=store.stamp())
                 if (not changed and not request.get("allow_empty", False) and head == meta["base_commit"]
                         and (valid or code or attempt == profile["max_attempts"])):
                     return store.update(folder, status="failed", checks_passed=valid, failure_code="no_changes",
@@ -333,7 +426,7 @@ def _work(task_id, root=None, run_harness=None):
                                         reason="No changes produced for a task that requires a patch",
                                         finished_at=store.stamp())
                 if valid:
-                    return store.update(folder, status="awaiting_review", checks_passed=True, finished_at=store.stamp())
+                    return _settle_finished(folder, meta, request, profile, cancel)
                 if code or forbidden or head != meta["base_commit"]:
                     break
                 # Retry only on validation failure, with the original goal, no dictated solution.
@@ -352,9 +445,17 @@ def _work(task_id, root=None, run_harness=None):
                         usage = harnesses.observed_usage(profile, folder, interrupted=True)
                     except (OSError, ValueError, TypeError):
                         pass
-                attempts[-1].update(status="cancelled" if cancelled else "interrupted", error=str(exc),
-                                    usage=usage, duration_s=round(time.monotonic()-started, 3))
-            if isinstance(exc, TimedOut):
+                stopped = isinstance(exc, (TimedOut, StopRequested, ExplorationLimit, SessionMismatch))
+                attempts[-1].update(status="cancelled" if cancelled else ("stopped" if stopped else "interrupted"),
+                                    error=str(exc), usage=usage, duration_s=round(time.monotonic()-started, 3))
+            if latest["status"] == "running" and isinstance(exc, (TimedOut, StopRequested, ExplorationLimit, SessionMismatch)):
+                store.update(folder, attempts=attempts, usage=total_usage(attempts))
+                _record_session(folder, profile, session, strict=False)
+                return _settle_stop(folder, meta, request, profile, cancel, exc)
+            if latest["status"] == "checking" and isinstance(exc, TimedOut):
+                # The worker finished; one of its checks ran past check_timeout_s. Keep the candidate.
+                details["failure_code"] = "check_timeout"
+            elif isinstance(exc, TimedOut):
                 details["failure_code"] = "timeout"
             elif isinstance(exc, ExplorationLimit):
                 details["failure_code"] = "exploration_limit"
@@ -369,7 +470,7 @@ def _work(task_id, root=None, run_harness=None):
                         details.update(changed_paths=changed, patch_available=bool(changed), empty_diff=not changed,
                                        forbidden_paths=forbidden_paths(changed, request),
                                        worker_committed=head != meta["base_commit"])
-                        if changed and isinstance(exc, TimedOut):
+                        if changed and isinstance(exc, TimedOut) and details["failure_code"] == "timeout":
                             details["failure_code"] = "timeout_with_patch"
                 elif latest["status"] == "waiting_for_resource":
                     details.update(queue_s=round(time.monotonic()-waiting_since, 3), patch_available=False,
@@ -396,6 +497,213 @@ def _work(task_id, root=None, run_harness=None):
                     pass
 
 
+def _record_session(folder, profile, expected, *, strict=True):
+    """Remember the worker's OpenCode session; a continued run must reopen the same one.
+
+    The recorded session is never replaced by a different one: on a mismatch the expected id
+    stays recorded and (strict) the run stops with a diagnosis.
+    """
+    if profile.get("harness") != "opencode":
+        return None
+    sid = harnesses.session_id(folder / "worker.log")
+    if expected:
+        if sid == expected or not strict:
+            return sid if sid == expected else None
+        store.update(folder, observed_session_id=sid)
+        if sid is None:
+            raise SessionUnconfirmed(f"Continued run reported no session; expected {expected}")
+        raise SessionMismatch(f"Continued run opened session {sid} instead of {expected}")
+    if sid:
+        store.update(folder, session_id=sid)
+    return sid
+
+
+def session_recorded(folder, session):
+    """True when OpenCode's own store holds this session for this task's workspace (read from a copy)."""
+    import shutil
+    import sqlite3
+    import tempfile
+    db = folder / "worker-home/.local/share/opencode/opencode.db"
+    if not session or not db.is_file():
+        return False
+    with tempfile.TemporaryDirectory() as temp:
+        for suffix in ("", "-wal", "-shm"):
+            if Path(str(db) + suffix).exists():
+                shutil.copy2(str(db) + suffix, Path(temp) / ("opencode.db" + suffix))
+        try:
+            con = sqlite3.connect(Path(temp) / "opencode.db")
+            try:
+                rows = con.execute("SELECT directory FROM session_v2 WHERE id = ?", (session,)).fetchall()
+            finally:
+                con.close()
+        except sqlite3.Error:
+            return False
+    workspace = (folder / "workspace").resolve()
+    return any(Path(row[0]).resolve() == workspace for row in rows)
+
+
+STOP_REASONS = ((StopRequested, "requested"), (SessionUnconfirmed, "session_unconfirmed"),
+                (SessionMismatch, "session_mismatch"),
+                (ExplorationLimit, "exploration_limit"), (TimedOut, "time_budget"))
+
+
+def _settle_stop(folder, meta, request, profile, cancel, exc):
+    """A worker stopped before finishing: never discard its work.
+
+    A clean candidate patch is verified in a fresh clone of the base commit; if it passes it goes to
+    review like any finished task. Otherwise the task becomes a checkpoint that the supervisor can
+    continue (same session, optional note) or cancel. Only policy violations fail.
+    """
+    reason = next(name for kind, name in STOP_REASONS if isinstance(exc, kind))
+    common = dict(stop_reason=reason, reason=str(exc), failure_phase="running", finished_at=store.stamp())
+    store.event(folder, "stopped", stop_reason=reason, note=str(exc))
+    changed, head = collect(folder, meta["base_commit"])
+    forbidden = forbidden_paths(changed, request)
+    committed = head != meta["base_commit"]
+    facts = dict(changed_paths=changed, forbidden_paths=forbidden, worker_committed=committed,
+                 empty_diff=not changed, patch_available=bool(changed), checks_passed=None)
+    if forbidden or committed:
+        return store.update(folder, status="failed", failure_code="policy_violation", **facts, **common)
+    if not changed:
+        return store.update(folder, status="checkpoint", failure_code=None, **facts, **common)
+    store.update(folder, status="verifying", **facts)
+    try:
+        verification = verify_candidate(folder, meta, request, profile, cancel)
+    except Cancelled as cancelled:
+        return store.update(folder, status="cancelled", failure_code=None, **facts,
+                            **dict(common, reason=str(cancelled), failure_phase="verifying"))
+    store.event(folder, "verified", passed=verification["passed"], note=verification.get("note"))
+    if verification["passed"] and not isinstance(exc, StopRequested):
+        return store.update(folder, status="awaiting_review", checks_passed=True, checks=verification["checks"],
+                            patch_sha256=verification["patch_sha256"], verified_clean_clone=True,
+                            verification=verification, failure_code=None, **dict(common, failure_phase=None))
+    # A requested checkpoint stays resumable even with a green patch: the supervisor stopped the worker
+    # to add context. It can still be reviewed as is, because the verified bytes are recorded.
+    verified = {"patch_sha256": verification["patch_sha256"], "checks_passed": True,
+                "verified_clean_clone": True} if verification["passed"] else {}
+    return store.update(folder, status="checkpoint", failure_code=None, verification=verification,
+                        **common, **verified)
+
+
+def _settle_finished(folder, meta, request, profile, cancel):
+    """A worker finished and its checks passed in its workspace: verify the bytes in a clean clone.
+
+    Every patch that reaches review has passed setup and checks applied to a fresh clone of the
+    base commit, so nothing left only in the worker's workspace can make it look green. If the
+    clean clone disagrees, the work is kept as a checkpoint with the verification as diagnosis.
+    """
+    store.update(folder, status="verifying")
+    verification = verify_candidate(folder, meta, request, profile, cancel)
+    store.event(folder, "verified", passed=verification["passed"], note=verification.get("note"))
+    if verification["passed"]:
+        return store.update(folder, status="awaiting_review", checks_passed=True,
+                            patch_sha256=verification["patch_sha256"], verified_clean_clone=True,
+                            verification=verification, finished_at=store.stamp())
+    return store.update(folder, status="checkpoint", checks_passed=False, verified_clean_clone=False,
+                        verification=verification, stop_reason="clean_clone_failed",
+                        reason=verification.get("note") or "The candidate did not pass in a clean clone",
+                        failure_phase="verifying", finished_at=store.stamp())
+
+
+def verify_candidate(folder, meta, request, profile, cancel):
+    """Apply the saved patch to a fresh clone of the base commit and run setup and checks once.
+
+    The verified bytes are the bytes that can be approved: if a check changes the tree, the
+    candidate is not verified.
+    """
+    import shutil
+    patch_path = folder / "diff.patch"
+    digest = sha256_file(patch_path)
+    target = folder / "verify"
+    shutil.rmtree(target, ignore_errors=True)
+    result = {"passed": False, "patch_sha256": digest, "checks": [], "setup": [], "folder": str(target), "note": None}
+    budget = profile.get("check_timeout_s", 300)
+    env = harnesses.environment(folder / "worker-home")
+    try:
+        git(folder, "clone", "--quiet", "--no-local", "--no-hardlinks", meta["source_repo"], str(target))
+        git(target, "checkout", "--quiet", "--detach", meta["base_commit"])
+        for i, setup in enumerate(request["setup"]):
+            logfile = folder / f"verify-setup-{i}.log"
+            rc = execute(["/bin/sh", "-c", setup], str(target), env, logfile, budget, cancel, profile["max_log_bytes"])
+            result["setup"].append({"command": setup, "returncode": rc, "log": str(logfile)})
+            if rc:
+                result["note"] = f"Setup step {i + 1} exited with code {rc} in the clean clone"
+                return result
+        if request["setup"]:
+            exclude_setup_outputs(target)
+        if patch_path.stat().st_size:  # an allowed empty patch has nothing to apply
+            git(target, "apply", "--check", str(patch_path))
+            git(target, "apply", str(patch_path))
+        for i, check in enumerate(request["checks"]):
+            logfile = folder / f"verify-check-{i}.log"
+            try:
+                rc = execute(["/bin/sh", "-c", check], str(target), env, logfile, budget, cancel, profile["max_log_bytes"])
+            except TimedOut:
+                rc = None
+            result["checks"].append({"command": check, "returncode": rc, "log": str(logfile)})
+        git(target, "add", "-N", "--all", "--", ".")
+        after = git(target, "diff", "--binary", meta["base_commit"], "--", ".")
+        if after != patch_path.read_bytes():
+            result["note"] = "A check changed the candidate; the verified tree differs from the patch"
+        elif any(c["returncode"] for c in result["checks"]) or any(c["returncode"] is None for c in result["checks"]):
+            failing = [c["command"] for c in result["checks"] if c["returncode"] != 0]
+            result["note"] = "Checks failed or timed out on the candidate: " + "; ".join(failing)
+        else:
+            result["passed"] = True
+    except Cancelled:
+        raise
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        result["note"] = f"Verification could not run: {exc}"
+    return result
+
+
+def request_checkpoint(task_id, root=None):
+    """Ask a running worker to stop at its next safe boundary and keep its work."""
+    folder = task_dir(task_id, root)
+    meta = status(task_id, root)
+    if meta["status"] in TERMINAL:
+        raise ValueError(f"Task is already {meta['status']}")
+    (folder / "checkpoint").touch()
+    store.event(folder, "checkpoint_requested")
+    return status(task_id, root)
+
+
+def continue_task(task_id, note=None, root=None, *, background=True, enqueue=False, author="supervisor"):
+    """Resume a stopped task in the same workspace and worker session, with an optional note."""
+    root = Path(root or config.state_root()).resolve()
+    folder = task_dir(task_id, root)
+    with store.lock(folder / "task.lock"):
+        meta = status(task_id, root)
+        if meta["status"] not in RESUMABLE:
+            raise ValueError("Only a task in checkpoint or needs_input can be continued")
+        if meta["status"] == "needs_input" and not (note or "").strip():
+            raise ValueError("Answer the worker's questions with --note")
+        profile = store.read(folder / "profile.json")
+        session = meta.get("session_id")
+        if not (folder / "workspace").is_dir():
+            raise ValueError("The task workspace is gone; submit a new task")
+        if profile.get("harness") == "opencode":
+            if not session_recorded(folder, session):
+                raise ValueError("No resumable worker session was recorded for this task and workspace")
+        elif profile.get("harness") != "command":
+            raise ValueError("Continuing is supported for OpenCode workers only")
+        for name in ("checkpoint", "cancel"):
+            (folder / name).unlink(missing_ok=True)
+        entry = {"at": store.stamp(), "author": author, "note": (note or "").strip() or None,
+                 "from_status": meta["status"], "attempt_next": len(meta.get("attempts", [])) + 1}
+        guidance = meta.get("guidance", []) + [entry]
+        store.event(folder, "guidance", **entry)
+        cleared = dict.fromkeys(("failure_code", "failure_phase", "reason", "finished_at", "stop_reason",
+                                 "verification", "verified_clean_clone", "checks_passed", "questions",
+                                 "summary", "patch_sha256", "result_status"))
+        store.update(folder, status="queued", finalized=False, guidance=guidance,
+                     continuation={"session": session, "note": entry["note"],
+                                   "reason": meta["status"]}, **cleared)
+        _dispatch(folder, task_id, root, meta.get("experimental", False),
+                  background=background, enqueue=enqueue, locked=True)
+    return status(task_id, root)
+
+
 def total_usage(attempts):
     measured = [a["usage"] for a in attempts if a.get("usage", {}).get("availability") in ("parsed", "estimated", "partial")]
     complete = len(measured) == len(attempts) and bool(attempts) and all(u["availability"] == "parsed" for u in measured)
@@ -407,7 +715,7 @@ def total_usage(attempts):
             "attempts_measured": len(measured), "attempts_total": len(attempts)}
 
 
-def final_response(folder):
+def final_response(folder, requested_review=()):
     text = (folder / "worker.log").read_text(errors="replace") if (folder / "worker.log").exists() else ""
     candidates = []
     for line in text.splitlines():
@@ -422,11 +730,18 @@ def final_response(folder):
             if line.startswith("LLMDEV_RESULT "):
                 try:
                     final = json.loads(line[len("LLMDEV_RESULT "):])
-                    if isinstance(final.get("summary"), str) and isinstance(final.get("questions"), list) and all(isinstance(q,str) for q in final["questions"]):
-                        return {"summary": final["summary"], "questions": final["questions"], "report_available": True}
+                    if not isinstance(final, dict) or not isinstance(final.get("summary"), str):
+                        continue
+                    questions = validate_lines(final.get("questions"), "questions")
+                    try:
+                        review_checks = validate_lines(final.get("review_checks", []), "review_checks")
+                    except ValueError:
+                        review_checks = []
+                    return {"summary": final["summary"], "questions": questions, "report_available": True,
+                            "review_checks": list(dict.fromkeys([*requested_review, *review_checks]))}
                 except ValueError:
                     pass
-    return {"summary": None, "questions": None, "report_available": False}
+    return {"summary": None, "questions": None, "report_available": False, "review_checks": list(requested_review)}
 
 
 def status(task_id, root=None):
@@ -453,17 +768,32 @@ def cancel(task_id, root=None):
     return status(task_id, root)
 
 
-def review(task_id, decision, note, root=None):
+def review(task_id, decision, note, root=None, *, checks_verified=False):
     folder = task_dir(task_id, root)
     with store.lock(folder / "task.lock"):
         meta = status(task_id, root)
-        if meta["status"] != "awaiting_review":
-            raise ValueError("Only a completed task awaiting review can be approved or rejected")
-        meta = store.update(folder, status="approved" if decision == "approve" else "rejected",
-                            approved=decision == "approve", review_note=note,
+        verified_checkpoint = (meta["status"] == "checkpoint" and meta.get("verified_clean_clone")
+                               and meta.get("patch_sha256"))
+        if meta["status"] != "awaiting_review" and not verified_checkpoint:
+            raise ValueError("Only a completed task awaiting review, or a checkpoint whose patch passed "
+                             "verification, can be approved or rejected")
+        _same_patch(folder, meta)
+        approve = decision == "approve"
+        manual_checks = bool(meta.get("review_checks"))
+        if approve and manual_checks and (not checks_verified or not note.strip()):
+            raise ValueError("Complete the independent review checks and approve with --checks-verified and a review note")
+        meta = store.update(folder, status="approved" if approve else "rejected",
+                            approved=approve, review_note=note, review_checks_verified=manual_checks and approve,
                             reviewed_at=store.stamp())
     _attribute(meta, root)
     return status(task_id, root)
+
+
+def _same_patch(folder, meta):
+    """The patch reviewed and applied must be the bytes that passed the checks."""
+    expected = meta.get("patch_sha256")
+    if expected and sha256_file(folder / "diff.patch") != expected:
+        raise ValueError("The patch differs from the verified candidate; do not review or apply it")
 
 
 def _attribute(meta, root):
@@ -479,6 +809,7 @@ def apply(task_id, root=None):
         repo = meta["source_repo"]
         if git(repo, "rev-parse", "HEAD").decode().strip() != meta["base_commit"] or git(repo, "status", "--porcelain").strip():
             raise ValueError("Source changed since submission; review and rebase the patch first")
+        _same_patch(folder, meta)
         if not (folder / "diff.patch").read_bytes():
             return dict(meta, applied=False, apply_note="No changes")
         git(repo, "apply", "--check", str(folder / "diff.patch"))
