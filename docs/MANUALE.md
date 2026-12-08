@@ -52,9 +52,7 @@ Il percorso è questo:
 ### Dal terminale
 
 Se usi Claude o Codex, puoi lasciare a loro questi passaggi. Se vuoi seguire il lavoro
-tu stesso, il comando installato è `owen`. Il vecchio comando `llm-dev` resta un alias
-compatibile e condivide gli stessi file di configurazione, i task salvati, il profilo attivo
-e la coda GPU:
+tu stesso, il comando installato è `owen`:
 
 | Comando | Quando usarlo |
 |---|---|
@@ -130,4 +128,4 @@ fino a una patch accettata. Una proposta del lab diventa il profilo di tutti i g
 solo dopo una decisione esplicita.
 
 Per l’uso avanzato, vedi il [contratto completo](CONTRACT.md). La guida alle prove
-è nel README di Owen Lab, nel repository separato `llm-dev-lab`.
+è nel README di Owen Lab, nel repository separato `owen-lab`.

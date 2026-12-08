@@ -24,8 +24,6 @@ source repository until a reviewed patch is explicitly applied.
 - Tests: python3 -B -m unittest discover -s tests -v.
 
 The installed entry point is owen; owen contract returns the public contract without reading this repository. Use doctor to inspect installed tools and the selected profile.
-The older llm-dev command remains a compatibility alias and shares exactly the same
-configuration, saved tasks, active profile and GPU queue.
 To follow the work: owen watch shows the newest active task live (files changed, worker actions,
 local model tokens); owen stats lists all tasks with time, outcome, local tokens and the
 frontier tokens of the supervisor that handled them (from local transcripts). No view claims savings.
@@ -41,18 +39,18 @@ contract](docs/CONTRACT.md#waiting-for-execution).
 
 | Path | Purpose |
 |---|---|
-| bin/owen | Public command for supervisors (bin/llm-dev is the compatibility alias) |
-| llmdev/engine.py | Task lifecycle, workspace, verification, review and patch delivery |
-| llmdev/harnesses.py | OpenCode, Qwen Code and Aider |
-| llmdev/runtimes.py | Local model lifecycle and identity checks |
-| llmdev/config.py | Complete execution profiles |
-| llmdev/monitor.py | Views for humans: list, watch and stats |
-| llmdev/frontier.py | Supervisor tokens attributed to tasks from local transcripts |
+| bin/owen | Public command for supervisors |
+| owen/engine.py | Task lifecycle, workspace, verification, review and patch delivery |
+| owen/harnesses.py | OpenCode, Qwen Code and Aider |
+| owen/runtimes.py | Local model lifecycle and identity checks |
+| owen/config.py | Complete execution profiles |
+| owen/monitor.py | Views for humans: list, watch and stats |
+| owen/frontier.py | Supervisor tokens attributed to tasks from local transcripts |
 | models.toml | Model catalogue |
 | profiles.toml | Selected production execution profile |
 | state/tasks/ | Requests, frozen profiles, events, logs, patches and results |
 | tests/ | Tests of the engine, not model benchmarks |
 
-**Owen Lab** lives in the separate `llm-dev-lab` repository and uses the public interface.
+**Owen Lab** lives in the separate `owen-lab` repository and uses the public interface.
 This product imports no laboratory module, benchmark, experiment note or promotion history.
 A future dashboard can use the same commands and structured task results.

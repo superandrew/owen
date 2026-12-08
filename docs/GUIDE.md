@@ -46,8 +46,7 @@ algorithm and the exact tests, reconsider whether handing it off will save time.
 ### From the terminal
 
 Claude Code or Codex can handle these steps for you. If you want to follow the task
-yourself, use the installed `owen` command. The older `llm-dev` command remains a
-compatible alias and shares the same configuration, saved tasks, profile and GPU queue:
+yourself, use the installed `owen` command:
 
 | Command | When to use it |
 |---|---|
@@ -118,4 +117,4 @@ directly. Include preparation, failed attempts, and review all the way to an
 accepted patch. A lab recommendation becomes the default after an explicit decision.
 
 For exact commands and response fields, see the [public contract](CONTRACT.md).
-For running comparisons, read the Owen Lab README in the separate `llm-dev-lab` repository.
+For running comparisons, read the Owen Lab README in the separate `owen-lab` repository.

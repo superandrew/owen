@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 
-from llmdev.registry import BACKENDS, RegistryError, Model, load, get
+from owen.registry import BACKENDS, RegistryError, Model, load, get
 
 
 class TestRegistry(unittest.TestCase):

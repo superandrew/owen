@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from llmdev import engine, config, harnesses, store
-from llmdev.process import Cancelled, ExplorationLimit, execute, Limited
+from owen import engine, config, harnesses, store
+from owen.process import Cancelled, ExplorationLimit, execute, Limited
 
 def engine_events(folder):
     return [json.loads(line) for line in (folder / "events.jsonl").read_text().splitlines()]
@@ -30,8 +30,8 @@ class EngineTests(unittest.TestCase):
         self.profile = self.root / "profile.toml"
         self.profile.write_text('default="test"\n[profiles.test]\nmodel="fixture"\nharness="command"\nexternal_url="http://127.0.0.1:1/v1"\ncommand=["true"]\ntimeout_s=10\n')
         self.state = self.root / "state"
-        self.env = patch.dict(os.environ, {"LLMDEV_RESOURCE_LOCK": str(self.root / "resource.lock"), "LLMDEV_PROJECTS_DIR": str(self.root / "project-settings"),
-                                          "LLMDEV_TRANSCRIPTS": str(self.root / "transcripts")})
+        self.env = patch.dict(os.environ, {"OWEN_RESOURCE_LOCK": str(self.root / "resource.lock"), "OWEN_PROJECTS_DIR": str(self.root / "project-settings"),
+                                          "OWEN_TRANSCRIPTS": str(self.root / "transcripts")})
         self.env.start(); self.addCleanup(self.env.stop)
 
     def submit(self, **kw):
@@ -45,7 +45,7 @@ class EngineTests(unittest.TestCase):
 
     def worker(self, profile, prompt, folder, cancel):
         (folder / "workspace/module.py").write_text("value = 2\n")
-        (folder / "worker.log").write_text('LLMDEV_RESULT {"summary":"Changed value","questions":[]}\n')
+        (folder / "worker.log").write_text('OWEN_RESULT {"summary":"Changed value","questions":[]}\n')
         return 0, {"availability":"parsed","input_tokens":10,"output_tokens":5}
 
     def work(self, task, worker=None):
@@ -112,7 +112,7 @@ class EngineTests(unittest.TestCase):
         self.assertFalse(result["patch_available"])
         with self.assertRaises(ValueError):
             engine.review(task["id"], "approve", "No patch to review", self.state)
-        cli = config.ROOT / "bin/llm-dev"
+        cli = config.ROOT / "bin/owen"
         reply = subprocess.run([str(cli), "--state", str(self.state), "status", task["id"]],
                                capture_output=True, text=True, timeout=10)
         self.assertEqual(reply.returncode, 1, reply.stdout + reply.stderr)
@@ -142,7 +142,7 @@ class EngineTests(unittest.TestCase):
             (folder / "worker.log").write_text(json.dumps({"type": "error", "error": error}) + "\n")
             return 0, {"availability": "unavailable"}
 
-        with patch("llmdev.engine.runtimes.start", return_value=None), patch("llmdev.engine.harnesses.identity", return_value={}):
+        with patch("owen.engine.runtimes.start", return_value=None), patch("owen.engine.harnesses.identity", return_value={}):
             result = self.work(task, worker)
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["failure_code"], "vision_unavailable")
@@ -192,7 +192,7 @@ class EngineTests(unittest.TestCase):
             (folder / "worker.log").write_text(json.dumps(event) + "\n")
             raise ExplorationLimit("No workspace changes")
 
-        with patch("llmdev.engine.runtimes.start", return_value=None), patch("llmdev.engine.harnesses.identity", return_value={}):
+        with patch("owen.engine.runtimes.start", return_value=None), patch("owen.engine.harnesses.identity", return_value={}):
             result = self.work(task, worker)
         self.assertEqual(result["status"], "checkpoint")
         self.assertEqual(result["stop_reason"], "exploration_limit")
@@ -218,9 +218,9 @@ class EngineTests(unittest.TestCase):
         store.atomic(folder / "profile.json", dict(profile, harness="opencode", exploration_timeout_s=1, timeout_s=3))
         event = {"type": "tool_use", "part": {"tool": "read", "state": {"status": "completed"}}}
         fixture = f"import time; print({json.dumps(event)!r} + '\\n' + ({json.dumps(event)!r} + '\\n') * 17, flush=True); time.sleep(20)"
-        with patch("llmdev.engine.runtimes.start", return_value=None), \
-                patch("llmdev.engine.harnesses.identity", return_value={}), \
-                patch("llmdev.engine.harnesses.command", return_value=([sys.executable, "-c", fixture], {})):
+        with patch("owen.engine.runtimes.start", return_value=None), \
+                patch("owen.engine.harnesses.identity", return_value={}), \
+                patch("owen.engine.harnesses.command", return_value=([sys.executable, "-c", fixture], {})):
             result = engine.work(task["id"], self.state)
         kinds = [e["kind"] for e in engine_events(folder)]
         self.assertIn("exploration_threshold", kinds)
@@ -231,7 +231,7 @@ class EngineTests(unittest.TestCase):
 
     def test_questions_are_returned(self):
         def worker(p,prompt,f,c):
-            (f/"worker.log").write_text('LLMDEV_RESULT {"summary":"Requirement unclear","questions":["Which behavior is intended?"]}\n')
+            (f/"worker.log").write_text('OWEN_RESULT {"summary":"Requirement unclear","questions":["Which behavior is intended?"]}\n')
             return 0,{"availability":"unavailable"}
         r=self.work(self.submit(checks=["true"]),worker)
         self.assertEqual(r["status"],"needs_input")
@@ -245,7 +245,7 @@ class EngineTests(unittest.TestCase):
         def worker(profile, prompt, folder, cancel):
             self.worker(profile, prompt, folder, cancel)
             report = {"summary": "Updated floor", "questions": [], "review_checks": [manual, original]}
-            (folder / "worker.log").write_text("LLMDEV_RESULT " + json.dumps(report) + "\n")
+            (folder / "worker.log").write_text("OWEN_RESULT " + json.dumps(report) + "\n")
             return 0, {"availability": "unavailable"}
 
         task = self.submit(review_checks=[original])
@@ -267,7 +267,7 @@ class EngineTests(unittest.TestCase):
             self.worker(profile, prompt, folder, cancel)
             report = {"summary": "Partial fix", "questions": ["Which camera should change?"],
                       "review_checks": "invalid optional field"}
-            (folder / "worker.log").write_text("LLMDEV_RESULT " + json.dumps(report) + "\n")
+            (folder / "worker.log").write_text("OWEN_RESULT " + json.dumps(report) + "\n")
             return 0, {"availability": "unavailable"}
 
         task = self.submit(review_checks=["Review the image."])
@@ -307,7 +307,7 @@ class EngineTests(unittest.TestCase):
     def test_status_accepts_a_live_worker_outside_process_permissions(self):
         task = self.submit()
         store.update(engine.task_dir(task["id"], self.state), status="waiting_for_resource", worker_pid=1234)
-        with patch("llmdev.engine.os.kill", side_effect=PermissionError):
+        with patch("owen.engine.os.kill", side_effect=PermissionError):
             self.assertEqual(engine.status(task["id"], self.state)["status"], "waiting_for_resource")
 
     def test_cancel_during_worker_reports_the_partial_patch(self):
@@ -356,7 +356,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(env["HOME"],str(self.root/"isolated"))
 
     def test_local_model_health_checks_identity(self):
-        from llmdev import runtimes
+        from owen import runtimes
         import io
         with patch("urllib.request.urlopen",return_value=io.BytesIO(b'{"data":[{"id":"other"}]}')):
             self.assertFalse(runtimes.healthy({"base_url":"http://unused","model_spec":{"model":"wanted"}}))
@@ -365,13 +365,13 @@ class EngineTests(unittest.TestCase):
         with self.assertRaises(Limited):
             execute([sys.executable,"-c","print('x'*2048)"],str(self.root),os.environ,
                     self.root/"limit.log",2,max_log_bytes=1024)
-        from llmdev.process import Cancelled
+        from owen.process import Cancelled
         with self.assertRaises(Cancelled):
             execute([sys.executable,"-c","import time;time.sleep(5)"],str(self.root),
                     os.environ,self.root/"cancel.log",2,cancelled=lambda:True)
 
     def test_production_profile_cannot_use_test_command(self):
-        from llmdev.engine import adopt
+        from owen.engine import adopt
         with self.assertRaises(ValueError):adopt(self.profile,self.root/"production.toml")
 
     def test_adoption_and_rollback_preserve_catalog(self):
@@ -406,10 +406,10 @@ class EngineTests(unittest.TestCase):
 
     def test_background_public_cli_contract(self):
         fixture=self.root/"worker.py"
-        fixture.write_text('import sys\nfrom pathlib import Path\np=Path(sys.argv[1])\n(p/"module.py").write_text("value = 2\\n")\nprint(\'LLMDEV_RESULT {"summary":"Fixture completed","questions":[]}\')\n')
+        fixture.write_text('import sys\nfrom pathlib import Path\np=Path(sys.argv[1])\n(p/"module.py").write_text("value = 2\\n")\nprint(\'OWEN_RESULT {"summary":"Fixture completed","questions":[]}\')\n')
         self.profile.write_text('default="test"\n[profiles.test]\nmodel="fixture"\nharness="command"\nexternal_url="http://127.0.0.1:1/v1"\ncommand='+json.dumps([sys.executable,str(fixture),"{workspace}"])+'\ntimeout_s=10\n')
         req=self.root/"request.json";req.write_text(json.dumps({"goal":"Test fixture","checks":["python3 -B -c 'from module import value; assert value == 2'"]}))
-        cli=config.ROOT/"bin/llm-dev"
+        cli=config.ROOT/"bin/owen"
         p=subprocess.run([str(cli),"--state",str(self.state),"submit","--repo",str(self.repo),
                           "--request",str(req),"--profile-file",str(self.profile)],
                          capture_output=True,text=True,timeout=10)
@@ -444,7 +444,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(partial["observed_input_tokens"],20)
 
     def test_splash_native_metrics_are_not_invented(self):
-        from llmdev import runtimes
+        from owen import runtimes
         folder=self.root/"observation";folder.mkdir()
         (folder/"server.log").write_text("Started · request 1\nDone · request 1 · input 1,000 · cached 400 · output 20 · TTFT 0.9s · 128.0 tok/s\n")
         r=runtimes.observations(folder,{"model_spec":{"backend":"splash"}})
@@ -469,8 +469,8 @@ class EngineTests(unittest.TestCase):
         with self.assertRaises(ValueError):config.resolve(config=self.profile)
 
     def test_existing_runtime_requires_explicit_unmanaged_profile(self):
-        from llmdev import runtimes
-        with patch("llmdev.runtimes.healthy",return_value=True):
+        from owen import runtimes
+        with patch("owen.runtimes.healthy",return_value=True):
             with self.assertRaises(RuntimeError):
                 runtimes.start({"harness":"opencode","manage_server":True},self.root,lambda:False)
             self.assertIsNone(runtimes.start({"harness":"opencode","manage_server":False},self.root,lambda:False))
@@ -479,8 +479,8 @@ class EngineTests(unittest.TestCase):
         import time
         marker=self.root/"marker"
         handle=store.lock(self.root/"resource.lock")
-        env=os.environ.copy();env.pop("LLMDEV_RESOURCE_TOKEN",None)
-        proc=subprocess.Popen([str(config.ROOT/"bin/llm-dev"),"resource","--",
+        env=os.environ.copy();env.pop("OWEN_RESOURCE_TOKEN",None)
+        proc=subprocess.Popen([str(config.ROOT/"bin/owen"),"resource","--",
              sys.executable,"-c","from pathlib import Path;import sys;Path(sys.argv[1]).write_text('done')",str(marker)],env=env)
         try:
             time.sleep(0.1)
@@ -495,7 +495,7 @@ class EngineTests(unittest.TestCase):
     def test_nested_resource_gate_reuses_active_task_lease(self):
         def worker(p,prompt,f,c):
             env=harnesses.environment(f/"worker-home")
-            done=subprocess.run([str(config.ROOT/"bin/llm-dev"),"resource","--",
+            done=subprocess.run([str(config.ROOT/"bin/owen"),"resource","--",
                                  sys.executable,"-c","print('nested')"],env=env,capture_output=True,text=True,timeout=3)
             self.assertEqual(done.returncode,0,done.stderr+done.stdout)
             self.assertIn("nested",done.stdout)
@@ -520,7 +520,7 @@ class EngineTests(unittest.TestCase):
     # Monitor: read-only human views; they report what was observed and never invent consumption.
 
     def test_list_watch_waits_for_new_tasks_and_prints_each_change_once(self):
-        from llmdev import cli
+        from owen import cli
 
         output = StringIO()
         ticks = 0
@@ -534,14 +534,14 @@ class EngineTests(unittest.TestCase):
             if ticks == 4:
                 raise KeyboardInterrupt
 
-        with redirect_stdout(output), patch("llmdev.monitor.time.sleep", side_effect=tick):
+        with redirect_stdout(output), patch("owen.monitor.time.sleep", side_effect=tick):
             self.assertEqual(cli.main(["--state", str(self.state), "list", "--watch"]), 0)
         self.assertEqual(output.getvalue().count("No tasks yet"), 1)
         self.assertEqual(output.getvalue().count("New task after an idle period"), 1)
         self.assertNotIn("\x1b[", output.getvalue())
 
     def test_stats_and_watch_on_finished_task(self):
-        from llmdev import monitor
+        from owen import monitor
         task=self.submit()
         def worker(p,prompt,f,c):
             (f/"worker.log").write_text(json.dumps({"type":"tool_use","timestamp":1_000_000,
@@ -570,7 +570,7 @@ class EngineTests(unittest.TestCase):
         self.assertIn("not observable",text)
 
     def test_watch_reads_live_worker_and_server_logs(self):
-        from llmdev import monitor
+        from owen import monitor
         task=self.submit()
         folder=engine.task_dir(task["id"],self.state)
         store.update(folder,status="running",attempts=[{"attempt":1,"status":"running"}])
@@ -597,7 +597,7 @@ class EngineTests(unittest.TestCase):
                 "usage":{"input_tokens":1,"cache_read_input_tokens":read,"cache_creation_input_tokens":5,"output_tokens":out}}}
 
     def test_frontier_window_claude_and_review(self):
-        from llmdev import frontier, monitor
+        from owen import frontier, monitor
         a=self.submit();b=self.submit()
         self.transcript("proj/s.jsonl",[
             {"type":"user","message":{"content":"earlier unrelated work"}},
@@ -623,7 +623,7 @@ class EngineTests(unittest.TestCase):
         self.assertIn("frontier (2 tasks",monitor.render_stats(data))
 
     def test_frontier_codex_and_unavailable(self):
-        from llmdev import frontier
+        from owen import frontier
         a=self.submit();c=self.submit()
         rec=lambda rid,inp,cached,out:{"type":"token_usage_record","timestamp":"2026-12-05T10:00:00Z","payload":{
             "response_id":rid,"usage":{"input_tokens":inp,"cached_input_tokens":cached,"output_tokens":out}}}

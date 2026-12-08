@@ -11,9 +11,6 @@ HELP = """Owen: local engine that carries out software tasks and returns a patch
 
 usage: owen <command> [options]           owen <command> -h for its options
 
-The older llm-dev command remains a compatibility alias and shares exactly the
-same configuration, saved tasks, active profile and GPU queue.
-
 Follow the work
   list [--watch]      tasks, newest last, with optional live refresh
   watch [TASK]        live view (default: the task at work, then waiting tasks)

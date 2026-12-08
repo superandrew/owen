@@ -98,7 +98,7 @@ def build_identity():
     if config.CODE_ROOT.is_file():
         return hashlib.sha256(config.CODE_ROOT.read_bytes()).hexdigest()
     digest = hashlib.sha256()
-    for path in sorted((config.CODE_ROOT / "llmdev").glob("*.py")):
+    for path in sorted((config.CODE_ROOT / "owen").glob("*.py")):
         digest.update(path.name.encode())
         digest.update(path.read_bytes())
     return digest.hexdigest()
@@ -153,7 +153,7 @@ def _dispatch(folder, task_id, root, experimental, *, background, enqueue, locke
             env["PYTHONPATH"] = str(config.CODE_ROOT)
 
             def launch():
-                return subprocess.Popen([sys.executable, "-B", "-m", "llmdev.cli", "_work", task_id,
+                return subprocess.Popen([sys.executable, "-B", "-m", "owen.cli", "_work", task_id,
                                          "--state", str(root)], env=env, stdin=subprocess.DEVNULL,
                                         stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
@@ -191,7 +191,7 @@ def prompt_for(request):
             "Independent checks assigned to the reviewer in review_checks belong to the reviewer. "
             "Report any further checks the reviewer should perform as review_checks, and continue the "
             "implementation and automated checks when you have enough information. "
-            "End the final response with one line starting LLMDEV_RESULT followed by a JSON object "
+            "End the final response with one line starting OWEN_RESULT followed by a JSON object "
             "with summary (text), questions (list of blocking questions), and optional review_checks "
             "(list of independent verifications for the reviewer). This is reporting metadata, not source code. "
             "Run the acceptance checks. Report what changed, verification, limitations, and any question.\n\n"
@@ -206,7 +206,7 @@ def continuation_prompt(continuation):
     guidance = f"Supervisor note:\n{note}\n\n" if note else ""
     return (head + guidance +
             "Continue the same task under the same rules. Make the change, run the acceptance checks, "
-            "and end the final response with the LLMDEV_RESULT line as before.")
+            "and end the final response with the OWEN_RESULT line as before.")
 
 
 def collect(folder, base):
@@ -294,8 +294,8 @@ def _work(task_id, root=None, run_harness=None):
         proc = None
         handle = None
         owner = None
-        old_token = os.environ.get("LLMDEV_RESOURCE_TOKEN")
-        old_lock = os.environ.get("LLMDEV_RESOURCE_LOCK")
+        old_token = os.environ.get("OWEN_RESOURCE_TOKEN")
+        old_lock = os.environ.get("OWEN_RESOURCE_LOCK")
         waiting_since = time.monotonic()
         started = None
         session = None
@@ -304,8 +304,8 @@ def _work(task_id, root=None, run_harness=None):
             resource = resources.path()
             handle = queue.acquire(resource, task_id, meta.get("experimental", False), cancel)
             owner = resources.claim(meta["goal"][:100])
-            os.environ["LLMDEV_RESOURCE_TOKEN"] = owner["token"]
-            os.environ["LLMDEV_RESOURCE_LOCK"] = str(resource)
+            os.environ["OWEN_RESOURCE_TOKEN"] = owner["token"]
+            os.environ["OWEN_RESOURCE_LOCK"] = str(resource)
             store.update(folder, status="preparing", queue_s=round(time.monotonic()-waiting_since, 3))
             workspace = folder / "workspace"
             continuation = meta.get("continuation")
@@ -484,7 +484,7 @@ def _work(task_id, root=None, run_harness=None):
                 resources.release(owner)
             if handle is not None:
                 handle.close()
-            for key, previous in (("LLMDEV_RESOURCE_TOKEN", old_token), ("LLMDEV_RESOURCE_LOCK", old_lock)):
+            for key, previous in (("OWEN_RESOURCE_TOKEN", old_token), ("OWEN_RESOURCE_LOCK", old_lock)):
                 if previous is None:
                     os.environ.pop(key, None)
                 else:
@@ -727,9 +727,9 @@ def final_response(folder, requested_review=()):
             pass
     for value in reversed(candidates):
         for line in value.splitlines():
-            if line.startswith("LLMDEV_RESULT "):
+            if line.startswith("OWEN_RESULT "):
                 try:
-                    final = json.loads(line[len("LLMDEV_RESULT "):])
+                    final = json.loads(line[len("OWEN_RESULT "):])
                     if not isinstance(final, dict) or not isinstance(final.get("summary"), str):
                         continue
                     questions = validate_lines(final.get("questions"), "questions")

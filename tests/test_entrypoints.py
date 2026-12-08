@@ -1,4 +1,4 @@
-"""Public entry points: owen is the primary command, llm-dev is a compatibility alias.
+"""Public entry points: owen is the only command; the old llm-dev name is gone.
 
 Covers the checkout scripts, the installed-command declarations, the standalone build
 and the GPU helper. All fixtures are local; no model, network or GPU is involved."""
@@ -11,7 +11,7 @@ import tempfile
 import tomllib
 import unittest
 
-from llmdev import engine
+from owen import engine
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -22,66 +22,50 @@ def run(script, *args, env=None, timeout=20):
 
 
 class PublicCommandTests(unittest.TestCase):
-    def test_checkout_has_owen_and_the_legacy_alias(self):
-        for name in ("owen", "llm-dev", "gpu"):
+    def test_checkout_has_owen_and_gpu_only(self):
+        for name in ("owen", "gpu"):
             path = ROOT / "bin" / name
             self.assertTrue(path.is_file(), path)
             self.assertTrue(os.access(path, os.X_OK), f"{path} is not executable")
+        self.assertFalse((ROOT / "bin/llm-dev").exists())
 
-    def test_help_names_owen_and_documents_the_alias(self):
+    def test_help_names_owen_only(self):
         out = run(ROOT / "bin/owen")
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn("usage: owen <command>", out.stdout)
         self.assertIn("Owen", out.stdout)
-        self.assertIn("compatibility alias", out.stdout)
-        self.assertNotIn("usage: llm-dev", out.stdout)
+        self.assertNotIn("llm-dev", out.stdout.lower())
 
     def test_unknown_command_error_names_owen(self):
         out = run(ROOT / "bin/owen", "bogus-command")
         self.assertEqual(out.returncode, 2)
         self.assertIn("owen: unknown command 'bogus-command'", out.stderr)
-        self.assertNotIn("llm-dev: unknown", out.stderr)
 
-    def test_legacy_alias_returns_identical_json(self):
-        contract_new = run(ROOT / "bin/owen", "contract")
-        contract_old = run(ROOT / "bin/llm-dev", "contract")
-        self.assertEqual(contract_new.returncode, 0, contract_new.stderr)
-        self.assertEqual(contract_old.returncode, 0, contract_old.stderr)
-        self.assertEqual(json.loads(contract_old.stdout), json.loads(contract_new.stdout))
-        # Both entry points resolve the same active profile and see the same task store.
+    def test_owen_config_dir_is_honoured(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            env = dict(os.environ, LLMDEV_CONFIG_DIR=str(root),
-                       LLMDEV_RESOURCE_LOCK=str(root / "resource.lock"))
+            env = dict(os.environ, OWEN_CONFIG_DIR=str(root), OWEN_RESOURCE_LOCK=str(root / "resource.lock"))
             (root / "models.toml").write_text(
                 '[models.one]\nbackend="mlx"\nmodel="/weights"\nctx=100\nport=8000\n')
             (root / "profiles.toml").write_text(
                 'default="p"\ncatalog="models.toml"\n[profiles.p]\nmodel="one"\nharness="opencode"\n')
-            state = root / "state"
-            state.mkdir()
-            for command in ("profiles", "list", "resource-status"):
-                extra = ["--state", str(state)] if command == "list" else []
-                new = run(ROOT / "bin/owen", *extra, command, env=env)
-                old = run(ROOT / "bin/llm-dev", *extra, command, env=env)
-                self.assertEqual(new.returncode, 0, new.stdout + new.stderr)
-                self.assertEqual(old.returncode, 0, old.stdout + old.stderr)
-                if command == "list":
-                    self.assertEqual(old.stdout, new.stdout)
-                else:
-                    self.assertEqual(json.loads(old.stdout), json.loads(new.stdout), command)
+            out = run(ROOT / "bin/owen", "profiles", env=env)
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+            self.assertIn(str(root / "profiles.toml"), out.stdout)
 
-    def test_install_metadata_exposes_owen_primary_with_alias(self):
+    def test_install_metadata_exposes_only_owen(self):
         data = tomllib.loads((ROOT / "pyproject.toml").read_text())
         self.assertEqual(data["project"]["name"], "owen")
         scripts = data["project"]["scripts"]
-        self.assertEqual(scripts["owen"], "llmdev.cli:main")
-        self.assertEqual(scripts["llm-dev"], "llmdev.cli:main")
+        self.assertEqual(scripts["owen"], "owen.cli:main")
+        self.assertEqual(set(scripts), {"owen"})
 
     def test_worker_instructions_use_owen_and_keep_the_result_marker(self):
         prompt = engine.prompt_for({"goal": "A goal", "checks": ["true"]})
         self.assertIn("Owen", prompt)
-        self.assertIn("LLMDEV_RESULT", prompt)  # response marker stays for compatibility
+        self.assertIn("OWEN_RESULT", prompt)
         self.assertNotIn("llm-dev", prompt)
+        self.assertNotIn("LLMDEV", prompt)
 
     def test_standalone_build_defaults_to_owen_and_runs(self):
         self.assertIn('"dist/owen"', (ROOT / "tools/build.py").read_text())
@@ -122,18 +106,18 @@ class GpuHelperTests(unittest.TestCase):
         self.home, self.bindir = self.fake_home()
         self.env = dict(os.environ, HOME=str(self.home), PATH=os.environ["PATH"])
 
-    def test_prefers_owen_and_falls_back_to_legacy_llm_dev(self):
-        self.stub(self.bindir, "llm-dev")
+    def test_runs_the_installed_owen(self):
+        self.stub(self.bindir, "owen")
         out = run(ROOT / "bin/gpu", "status", env=self.env)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(out.stdout.split(), ["resource-status"])
         out = run(ROOT / "bin/gpu", "run", "render", "--", "true", env=self.env)
         self.assertEqual(out.stdout.split(), ["resource", "--label", "render", "--", "true"])
-        # Owen wins when both commands are installed; same engine, same queue.
-        self.stub(self.bindir, "owen")
-        out = run(ROOT / "bin/gpu", "run", "render", "--", "true", env=self.env)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertEqual(out.stdout.split(), ["resource", "--label", "render", "--", "true"])
+
+    def test_an_old_llm_dev_install_is_not_used(self):
+        self.stub(self.bindir, "llm-dev")
+        out = run(ROOT / "bin/gpu", "status", env=self.env)
+        self.assertNotEqual(out.returncode, 0)
 
     def test_missing_installation_explains_how_to_install_owen(self):
         out = run(ROOT / "bin/gpu", "status", env=self.env)

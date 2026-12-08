@@ -88,15 +88,13 @@ When essential evidence is unavailable, the worker should report the missing pre
 | owen adopt candidate.toml | Explicitly adopt a validated candidate profile |
 | owen rollback | Restore the saved previous profile |
 
-The older `llm-dev` command is a compatibility alias for `owen`: installed alongside Owen,
-both share exactly the same configuration, saved tasks, active profile and GPU queue.
-Existing configuration paths, LLMDEV_ environment variables, the Python package name and the
-response schemas are unchanged.
+Owen keeps its configuration in ~/.config/owen and its tasks in ~/.local/state/owen. Environment
+variables start with OWEN_ and the worker's final line starts with OWEN_RESULT.
 
 The global --state option chooses a task/artifact directory. Production and laboratory use
 different state directories. An explicitly supplied --profile-file is an experimental override;
 it never changes production. An OS-held resource lock is shared across namespaces through the
-installed engine; LLMDEV_RESOURCE_LOCK can choose another common path.
+installed engine; OWEN_RESOURCE_LOCK can choose another common path.
 
 ## Waiting for execution
 

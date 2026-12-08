@@ -1,6 +1,6 @@
 # Current state
 
-The product is Owen, a local task executor, with the separate Owen Lab repository (llm-dev-lab).
+The product is Owen, a local task executor, with the separate Owen Lab repository (owen-lab).
 Operational instructions: README.md, docs/CONTRACT.md and profiles.toml only.
 No historical benchmark or discussion is a production routing policy.
 

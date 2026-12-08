@@ -175,7 +175,7 @@ def render(task_id, root=None):
     out = []
     att = (t.get("attempts") or [{}])[-1]
     shown = "QUEUED" if t.get("status") in WAITING else t.get("status", "?").upper()
-    out.append(f"LLM-DEV  {datetime.now():%H:%M:%S}  task {task_id[:8]}  {shown}"
+    out.append(f"OWEN  {datetime.now():%H:%M:%S}  task {task_id[:8]}  {shown}"
                f"  attempt {att.get('attempt', '-')}  elapsed {_dur(_seconds(t))}")
     out.append(f"repo   {t.get('source_repo', '?')} @ {str(t.get('base_commit', ''))[:8]}")
     out.append("goal   " + (t.get("goal") or "").replace("\n", " ")[:240])

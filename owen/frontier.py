@@ -18,7 +18,7 @@ SCOPE = ("from the human turn that led to the task's first mention to its last m
 
 
 def roots():
-    env = os.environ.get("LLMDEV_TRANSCRIPTS")
+    env = os.environ.get("OWEN_TRANSCRIPTS")
     if env is not None:
         return [Path(p) for p in env.split(os.pathsep) if p]
     home = Path.home()

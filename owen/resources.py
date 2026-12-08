@@ -6,7 +6,7 @@ from . import config, queue, store
 
 
 def path():
-    return Path(os.environ.get("LLMDEV_RESOURCE_LOCK", config.ROOT / "state/resource.lock"))
+    return Path(os.environ.get("OWEN_RESOURCE_LOCK", config.ROOT / "state/resource.lock"))
 
 
 def owner_path():
@@ -28,7 +28,7 @@ def release(owner):
 
 
 def inherited():
-    token = os.environ.get("LLMDEV_RESOURCE_TOKEN")
+    token = os.environ.get("OWEN_RESOURCE_TOKEN")
     if not token:
         return False
     try:
@@ -63,7 +63,7 @@ def run(command, label):
         os.execvpe(command[0], command, env)
     with queue.acquire(path(), uuid.uuid4().hex) as handle:
         owner = claim(label)
-        env.update(LLMDEV_RESOURCE_LOCK=str(path()), LLMDEV_RESOURCE_TOKEN=owner["token"])
+        env.update(OWEN_RESOURCE_LOCK=str(path()), OWEN_RESOURCE_TOKEN=owner["token"])
         os.set_inheritable(handle.fileno(), True)
         try:
             os.execvpe(command[0], command, env)

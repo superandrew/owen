@@ -10,7 +10,7 @@ import time
 import unittest
 
 def verify_queue(entry):
-    with tempfile.TemporaryDirectory(prefix='llmdev-queue-verify-') as name:
+    with tempfile.TemporaryDirectory(prefix='owen-queue-verify-') as name:
         root = Path(name)
         repo = root/'source'
         repo.mkdir()
@@ -21,11 +21,11 @@ def verify_queue(entry):
         release = root/'release'
         job = root/'fixture.py'
         command = [sys.executable, str(job), str(timeline)]
-        env = dict(os.environ, LLMDEV_CONFIG_DIR=str(cfg),
-                   LLMDEV_RESOURCE_LOCK=str(root/'resource.lock'),
-                   LLMDEV_STATE_DIR=str(root/'normal-state'),
-                   LLMDEV_TRANSCRIPTS=str(root/'transcripts'))
-        env.pop('LLMDEV_RESOURCE_TOKEN',None)
+        env = dict(os.environ, OWEN_CONFIG_DIR=str(cfg),
+                   OWEN_RESOURCE_LOCK=str(root/'resource.lock'),
+                   OWEN_STATE_DIR=str(root/'normal-state'),
+                   OWEN_TRANSCRIPTS=str(root/'transcripts'))
+        env.pop('OWEN_RESOURCE_TOKEN',None)
         procs = []
 
         def git(*args):
@@ -119,7 +119,7 @@ def verify_queue(entry):
                         __file__, str(timeline), "nested", "-"], timeout=4, check=True)
     if workspace != "-":
         (Path(workspace)/"value.py").write_text("value = 2\\n")
-        print("LLMDEV_RESULT",json.dumps({"summary":"Fixture edit","questions":[]}))
+        print("OWEN_RESULT",json.dumps({"summary":"Fixture edit","questions":[]}))
     time.sleep(0.1)
     note("end")
     '''))
@@ -180,4 +180,4 @@ def verify_queue(entry):
 
 class QueueTests(unittest.TestCase):
     def test_public_commands_share_the_ordered_resource_slot(self):
-        verify_queue(Path(__file__).resolve().parents[1] / "bin/llm-dev")
+        verify_queue(Path(__file__).resolve().parents[1] / "bin/owen")

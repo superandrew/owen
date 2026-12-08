@@ -5,7 +5,7 @@ import tempfile
 import time
 import unittest
 
-from llmdev.process import TimedOut, execute
+from owen.process import TimedOut, execute
 
 
 class ProcessGroupTests(unittest.TestCase):

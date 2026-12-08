@@ -6,8 +6,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from llmdev import engine, harnesses, store
-from llmdev.process import StopRequested, TimedOut, execute
+from owen import engine, harnesses, store
+from owen.process import StopRequested, TimedOut, execute
 from tests import test_engine as base
 from tests.test_engine import engine_events
 
@@ -56,8 +56,8 @@ class ReliabilityTests(unittest.TestCase):
         return folder
 
     def opencode_work(self, task, worker):
-        with patch("llmdev.engine.runtimes.start", return_value=None), \
-                patch("llmdev.engine.harnesses.identity", return_value={}):
+        with patch("owen.engine.runtimes.start", return_value=None), \
+                patch("owen.engine.harnesses.identity", return_value={}):
             return self.work(task, worker)
 
     # T1
@@ -112,7 +112,7 @@ class ReliabilityTests(unittest.TestCase):
 
     # T5
     def test_cancel_keeps_artifacts_and_is_not_verified(self):
-        from llmdev.process import Cancelled
+        from owen.process import Cancelled
         result = self.work(self.submit(), self.stopped_worker(2, exc=Cancelled("Task cancelled")))
         self.assertEqual(result["status"], "cancelled")
         self.assertTrue(result["patch_available"])
@@ -180,12 +180,12 @@ class ReliabilityTests(unittest.TestCase):
             seen.update(kw, prompt=prompt, partial=(folder / "workspace/notes.txt").read_text())
             (folder / "workspace/module.py").write_text("value = 2\n")
             (folder / "worker.log").write_text(log_line("ses_A") +
-                                               'LLMDEV_RESULT {"summary":"done","questions":[]}\n')
+                                               'OWEN_RESULT {"summary":"done","questions":[]}\n')
             return 0, {"availability": "unavailable"}
 
-        with patch("llmdev.engine.runtimes.start", return_value=None), \
-                patch("llmdev.engine.harnesses.identity", return_value={}), \
-                patch("llmdev.engine.harnesses.run", side_effect=resumed):
+        with patch("owen.engine.runtimes.start", return_value=None), \
+                patch("owen.engine.harnesses.identity", return_value={}), \
+                patch("owen.engine.harnesses.run", side_effect=resumed):
             result = engine.work(task["id"], self.state)
         self.assertEqual(seen["session"], "ses_A")
         self.assertIn("Look at module.py", seen["prompt"])
@@ -209,9 +209,9 @@ class ReliabilityTests(unittest.TestCase):
             (folder / "worker.log").write_text(log_line("ses_B"))
             return 0, {"availability": "unavailable"}
 
-        with patch("llmdev.engine.runtimes.start", return_value=None), \
-                patch("llmdev.engine.harnesses.identity", return_value={}), \
-                patch("llmdev.engine.harnesses.run", side_effect=fresh):
+        with patch("owen.engine.runtimes.start", return_value=None), \
+                patch("owen.engine.harnesses.identity", return_value={}), \
+                patch("owen.engine.harnesses.run", side_effect=fresh):
             result = engine.work(task["id"], self.state)
         self.assertEqual((result["status"], result["stop_reason"]), ("checkpoint", "session_mismatch"))
 
@@ -221,7 +221,7 @@ class ReliabilityTests(unittest.TestCase):
 
         def ask(profile, prompt, folder, cancel):
             (folder / "worker.log").write_text(log_line("ses_Q") +
-                                               'LLMDEV_RESULT {"summary":"blocked","questions":["Which value?"]}\n')
+                                               'OWEN_RESULT {"summary":"blocked","questions":["Which value?"]}\n')
             return 0, {"availability": "unavailable"}
         result = self.opencode_work(task, ask)
         self.assertEqual(result["status"], "needs_input")
@@ -252,9 +252,9 @@ class ReliabilityTests(unittest.TestCase):
                 (folder / "worker.log").write_text(log_line(observed) if observed else "plain text\n")
                 return 0, {"availability": "unavailable"}
 
-            with patch("llmdev.engine.runtimes.start", return_value=None), \
-                    patch("llmdev.engine.harnesses.identity", return_value={}), \
-                    patch("llmdev.engine.harnesses.run", side_effect=run):
+            with patch("owen.engine.runtimes.start", return_value=None), \
+                    patch("owen.engine.harnesses.identity", return_value={}), \
+                    patch("owen.engine.harnesses.run", side_effect=run):
                 result = engine.work(task["id"], self.state)
             self.assertEqual((result["status"], result["stop_reason"]), ("checkpoint", reason))
             self.assertEqual(result["session_id"], "ses_A")

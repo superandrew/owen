@@ -9,7 +9,7 @@ lifecycle. Harness adapters own their command/report formats. Runtime adapters o
 and identity checks. Storage is atomic JSON plus an append-only event stream, with OS-held locks.
 This is sufficient for a single-Mac worker queue; no distributed scheduler is introduced.
 
-Owen Lab is another repository (llm-dev-lab). Its dependency points one way: lab → public Owen engine.
+Owen Lab is another repository (owen-lab). Its dependency points one way: lab → public Owen engine.
 Its task bank, scout, candidate profiles, measurements and historical experiments are not
 production instructions. A lab result can propose a profile; explicit adopt/rollback controls
 the production choice.

@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 from . import registry
 
 CODE_ROOT = Path(__file__).resolve().parent.parent
-ROOT = Path(os.environ.get("LLMDEV_CONFIG_DIR", CODE_ROOT if CODE_ROOT.is_dir() else Path.home() / ".config/llm-dev")).expanduser().resolve()
+ROOT = Path(os.environ.get("OWEN_CONFIG_DIR", CODE_ROOT if CODE_ROOT.is_dir() else Path.home() / ".config/owen")).expanduser().resolve()
 
 
 def resolve(name=None, config=None):
@@ -63,8 +63,8 @@ def resolve(name=None, config=None):
 
 
 def state_root():
-    default = ROOT / "state" if CODE_ROOT.is_dir() else Path.home() / ".local/state/llm-dev"
-    return Path(os.environ.get("LLMDEV_STATE_DIR", default)).expanduser().resolve()
+    default = ROOT / "state" if CODE_ROOT.is_dir() else Path.home() / ".local/state/owen"
+    return Path(os.environ.get("OWEN_STATE_DIR", default)).expanduser().resolve()
 
 
 def production_config():
@@ -73,6 +73,6 @@ def production_config():
 
 def project_path(repo):
     import hashlib
-    root = Path(os.environ.get("LLMDEV_PROJECTS_DIR", ROOT / "projects")).expanduser().resolve()
+    root = Path(os.environ.get("OWEN_PROJECTS_DIR", ROOT / "projects")).expanduser().resolve()
     key = hashlib.sha256(str(Path(repo).expanduser().resolve()).encode()).hexdigest()
     return root / (key + ".json")
