@@ -115,8 +115,8 @@ modello e l’**harness**, cioè il programma che consente al worker di leggere 
 scrivere codice e usare il terminale.
 
 Quando esce qualcosa di nuovo, il lab può provarlo sugli stessi compiti usati per
-il profilo attivo. Usa il binario installato, così i test aspettano lo stesso slot
-dei lavori ordinari. Il risultato del lab è un rapporto: quanto funziona la patch,
+il profilo attivo. Usa il binario installato, così i test aspettano il loro turno
+dopo i lavori ordinari. Il risultato del lab è un rapporto: quanto funziona la patch,
 quanto ci ha messo il worker e quanta memoria e quanti token sono stati misurati.
 I **token** sono pezzi di testo che il modello legge o produce. Un valore mancante
 significa che la misura è sconosciuta.

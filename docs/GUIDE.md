@@ -109,7 +109,7 @@ generates text, the **runtime** that runs the model, and the **harness** that le
 the worker read files, edit code, and run commands.
 
 When a new model or tool comes out, the lab can try it on the same tasks as the
-current profile. Use the installed engine so the lab shares the slot with regular
+current profile. Use the installed engine so lab tests wait their turn behind regular
 work. The lab records which tasks passed, how long they took, and the memory and
 token use it could observe. **Tokens** are pieces of text a model reads or writes.
 A missing measurement means the value is unknown.
