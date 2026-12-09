@@ -19,7 +19,7 @@ Follow the work
 TASK is the full id or its first characters; status, wait and events default to the newest task
 
 Tasks
-  submit              start a task in the background (--repo, --request)
+  submit              start a task in the background (--repo, --goal/--check or --request)
   run                 run a task and wait for it
   status [TASK]       task state as JSON
   wait [TASK]         wait until the task ends
@@ -41,6 +41,28 @@ Global option: --state DIR  use a separate task directory
 """
 
 
+def request_from_args(args):
+    """Build the request from --request or from the field options; the two forms cannot be mixed."""
+    given = [flag for flag in ("--goal", "--acceptance", "--context", "--check")
+             if getattr(args, flag[2:].replace("-", "_")) is not None]
+    if args.request:
+        if given:
+            raise ValueError("Use either --request FILE or " + " / ".join(given) + ", not both")
+        return json.loads(Path(args.request).read_text())
+    if not given:
+        raise ValueError("Supply the request with --goal/--acceptance/--context/--check or --request FILE")
+    if args.goal is None:
+        raise ValueError("Request needs a nonempty goal")
+    request = {"goal": args.goal}
+    if args.acceptance is not None:
+        request["acceptance"] = args.acceptance
+    if args.context is not None:
+        request["context"] = args.context
+    if args.check:
+        request["checks"] = args.check
+    return request
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if not argv or argv[0] in ("-h", "--help", "help"):
@@ -50,9 +72,15 @@ def main(argv=None):
     p.add_argument("--state", help="Separate task/artifact directory")
     sub = p.add_subparsers(dest="action", required=True)
     for name in ("run", "submit"):
-        q = sub.add_parser(name)
+        q = sub.add_parser(name, formatter_class=argparse.RawDescriptionHelpFormatter,
+                           epilog=('example: owen submit --repo . --goal "Fix the crash" --check "python3 -m pytest", '
+                                   "then owen wait TASK to reach review"))
         q.add_argument("--repo", required=True)
-        q.add_argument("--request", required=True, help="JSON file: goal, acceptance text and check commands")
+        q.add_argument("--request", help="JSON file with the request; cannot be mixed with the field options below")
+        q.add_argument("--goal", help="Goal of the task (request field \"goal\")")
+        q.add_argument("--acceptance", help="Observable acceptance outcomes (request field \"acceptance\")")
+        q.add_argument("--context", help="Optional background for the worker (request field \"context\")")
+        q.add_argument("--check", action="append", help="Acceptance check command; repeat for several checks")
         q.add_argument("--profile")
         q.add_argument("--profile-file", help="Explicit experimental profile; does not change production")
         q.add_argument("--details", action="store_true", help="Include full measurement records")
@@ -117,7 +145,7 @@ def main(argv=None):
         if args.action == "configure-project":
             result = engine.configure_project(args.repo, args.check, args.setup)
         elif args.action in ("run", "submit"):
-            request = json.loads(Path(args.request).read_text())
+            request = request_from_args(args)
             result = engine.submit(args.repo, request, args.profile, args.profile_file,
                                    args.state, background=args.action == "submit", enqueue=args.action == "run")
             if args.action == "run":
