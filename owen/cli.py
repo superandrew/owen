@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 import time
 
-from . import config, engine, harnesses, monitor, store
+from . import config, engine, harnesses, monitor, runtimes, store
 
 
 HELP = """Owen: local engine that carries out software tasks and returns a patch for review
@@ -184,6 +184,8 @@ def main(argv=None):
             q.add_argument("--details", action="store_true", help="Include full measurement records")
         if name == "wait":
             q.add_argument("--timeout", type=int, default=1800)
+    q = sub.add_parser("_runtime_watch", help=argparse.SUPPRESS)
+    q.add_argument("directory")
     q = sub.add_parser("watch", help="Live view of a task (default: the newest active one)")
     q.add_argument("task", nargs="?")
     q.add_argument("--once", action="store_true", help="Print one frame and exit")
@@ -245,6 +247,9 @@ def main(argv=None):
                     return 1 if result.get("status") in ("failed", "cancelled", "interrupted") else 0
         elif args.action == "_work":
             result = engine.work(args.task, args.worker_state or args.state)
+        elif args.action == "_runtime_watch":
+            runtimes.supervise(args.directory)
+            result = None
         elif args.action == "review":
             result = engine.review(args.task, args.decision, args.note, args.state,
                                    checks_verified=args.checks_verified)

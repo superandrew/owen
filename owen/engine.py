@@ -9,7 +9,7 @@ import time
 import uuid
 
 from . import config, frontier, harnesses, runtimes, store, queue, __version__
-from .process import execute, Cancelled, ExplorationLimit, Limited, StopRequested, TimedOut, stop_group
+from .process import execute, Cancelled, ExplorationLimit, Limited, StopRequested, TimedOut
 
 # checkpoint: the worker stopped (budget or request) without a verified patch; work and
 # session are kept and the supervisor decides: continue (optionally with a note) or cancel.
@@ -317,7 +317,7 @@ def _work(task_id, root=None, run_harness=None):
         profile = store.read(folder / "profile.json")
         request = store.read(folder / "request.json")
         cancel = lambda: (folder / "cancel").exists()
-        proc = None
+        server = None
         handle = None
         waiting_since = time.monotonic()
         started = None
@@ -359,8 +359,9 @@ def _work(task_id, root=None, run_harness=None):
             identity = harnesses.identity(profile, folder)
             opencode_version = identity.get("tools", {}).get("opencode", {}).get("version")
             store.update(folder, tool_identity=identity, status="starting_model")
-            proc = runtimes.start(profile, folder, cancel, lease=lease)
-            store.update(folder, server_reused=proc is None, machine_before=machine_snapshot())
+            server = runtimes.start(profile, folder, cancel)
+            store.update(folder, server_reused=server is None or server.reused,
+                         machine_before=machine_snapshot())
             first = len(store.read(folder / "task.json")["attempts"]) + 1
             worker_elapsed = 0.0  # worker-phase seconds consumed; a correction shares this budget
             correction = None     # failing-check records granted to the next attempt, once per task
@@ -535,11 +536,11 @@ def _work(task_id, root=None, run_harness=None):
             return store.update(folder, status="cancelled" if cancelled else "failed", reason=str(exc),
                                 attempts=attempts, usage=total_usage(attempts), finished_at=store.stamp(), **details)
         finally:
-            if proc is not None:
-                stop_group(proc)
-                if handle is not None:
-                    # The server is a tracked worker child; release it before giving the slot back.
-                    queue.untrack(handle.path, proc.pid)
+            if server is not None:
+                # A shared managed server outlives this task: releasing the lease is all this
+                # task owes it, and its supervisor stops the server once no task uses it. The
+                # server is not a tracked worker child, so it never keeps this slot taken.
+                server.release()
             if handle is not None:
                 handle.close()
             workspace = folder / "workspace"

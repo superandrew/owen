@@ -30,7 +30,11 @@ Changing setup or checks alone preserves the other project defaults.
 Stage dependencies from a prepared environment keyed by the project's lockfile and runtime
 version. Keep the versioned checkout clean and keep mutations in the task's own copy.
 
-An already running server is reused only by an explicitly unmanaged profile; the engine does not infer its settings from its model name.
+Concurrent tasks with a compatible managed profile share one Owen-managed server: each task
+holds an independent lease, the server outlives the task that started it, a later task joins
+the running server, and an independent supervisor stops it once no task uses it. A server
+already running that Owen did not start is reused only by an explicitly unmanaged profile;
+the engine does not infer its settings from its model name.
 
 The source repository must have a commit and be clean. The engine clones its recorded commit;
 uncommitted source work is refused rather than silently omitted.
