@@ -209,6 +209,32 @@ def continuation_prompt(continuation):
             "and end the final response with the OWEN_RESULT line as before.")
 
 
+def log_tail(path, limit=8192):
+    """The bounded end of a log file; the full log stays at its path for the worker and the reviewer."""
+    try:
+        with open(path, "rb") as stream:
+            stream.seek(max(0, os.path.getsize(path) - limit))
+            return stream.read().decode(errors="replace").strip()
+    except OSError:
+        return "(no output captured)"
+
+
+def correction_prompt(request, failures):
+    """One local correction: the same goal and rules plus the failing checks' relevant output.
+
+    The engine returns the observable failure of the delivered patch; it never dictates a solution.
+    """
+    blocks = [f"Acceptance check: {failure['command']}\nExit code: {failure['returncode']}\n"
+              f"Output (end of {failure['log']}; the full log is kept at that path):\n{log_tail(failure['log'])}"
+              for failure in failures]
+    return ("Owen is giving this task one local correction. The patch you delivered did not pass its "
+            "acceptance checks, so the task is not complete yet. This is a fresh worker session; the "
+            "workspace is exactly as you left it, failed patch included. Correct the work in place "
+            "under the same goal, the same base commit and the same rules. "
+            "The failing checks and their relevant output follow.\n\n"
+            + "\n\n".join(blocks) + "\n\n" + prompt_for(request))
+
+
 def collect(folder, base):
     workspace = folder / "workspace"
     git(workspace, "add", "-N", "--all", "--", ".")
@@ -333,13 +359,22 @@ def _work(task_id, root=None, run_harness=None):
             proc = runtimes.start(profile, folder, cancel)
             store.update(folder, server_reused=proc is None, machine_before=machine_snapshot())
             first = len(store.read(folder / "task.json")["attempts"]) + 1
+            worker_elapsed = 0.0  # worker-phase seconds consumed; a correction shares this budget
+            correction = None     # failing-check records granted to the next attempt, once per task
             for attempt in range(first, first + profile["max_attempts"]):
                 if cancel():
                     raise Cancelled("Task cancelled")
                 store.update(folder, status="running")
                 resume = continuation if continuation and attempt == first else None
                 session = resume.get("session") if resume else None
-                store.event(folder, "attempt_started", attempt=attempt, **({"resumed_session": session} if session else {}))
+                budget, extra = None, {}
+                if correction is not None:
+                    # The correction shares the task's worker time budget with the attempt before it.
+                    budget = max(profile["timeout_s"] - worker_elapsed, 0.0)
+                    extra = {"local_correction": True, "failed_checks": [c["command"] for c in correction],
+                             "worker_budget_s": round(budget, 3)}
+                store.event(folder, "attempt_started", attempt=attempt,
+                            **({"resumed_session": session} if session else {}), **extra)
                 started = time.monotonic()
                 meta = store.read(folder / "task.json")
                 attempts = meta["attempts"] + [{"attempt": attempt, "status": "running", "started_at": store.stamp(),
@@ -350,7 +385,9 @@ def _work(task_id, root=None, run_harness=None):
                 if (folder / "worker.log").exists():
                     # Keep every segment of the conversation; worker.log is always the current one.
                     os.replace(folder / "worker.log", folder / f"worker-{attempt - 1}.log")
-                prompt = continuation_prompt(resume) if resume else prompt_for(request)
+                prompt = (correction_prompt(request, correction) if correction is not None else
+                          continuation_prompt(resume) if resume else prompt_for(request))
+                run_started = time.monotonic()
                 if run_harness is None:
                     def has_changes():
                         return bool(git(workspace, "status", "--porcelain", "--untracked-files=all").strip())
@@ -363,9 +400,10 @@ def _work(task_id, root=None, run_harness=None):
                                                 has_changes=None if request.get("allow_empty") else has_changes,
                                                 opencode_version=opencode_version,
                                                 stop_requested=lambda: (folder / "checkpoint").exists(),
-                                                on_threshold=threshold, session=session)
+                                                on_threshold=threshold, session=session, timeout=budget)
                 else:
                     code, usage = run_harness(profile, prompt, folder, cancel)
+                worker_elapsed += time.monotonic() - run_started
                 _record_session(folder, profile, session)
                 changed, head = collect(folder, meta["base_commit"])
                 forbidden = forbidden_paths(changed, request)
@@ -422,9 +460,32 @@ def _work(task_id, root=None, run_harness=None):
                     return _settle_finished(folder, meta, request, profile, cancel)
                 if code or forbidden or head != meta["base_commit"]:
                     break
-                # Retry only on validation failure, with the original goal, no dictated solution.
-                request = dict(request, previous_check_failures=[c["command"] for c in checks if c["returncode"]])
-            return store.update(folder, status="failed", checks_passed=False, reason="acceptance_or_policy_failed",
+                # One local correction before returning to the supervisor: a delivered patch whose
+                # acceptance checks fail gets exactly one further attempt with the failing checks'
+                # relevant output — the same goal, base commit and rules, a fresh worker session in
+                # the same workspace with the failed patch still present, and the remaining worker
+                # time budget. Only a check that ran and failed qualifies (a check that could not
+                # start or timed out never reaches a return code here); cancels, requested
+                # checkpoints, policy violations, setup and infrastructure errors end elsewhere.
+                ran_and_failed = [c for c in checks if c["returncode"] not in (0, None)]
+                if (correction is not None or not ran_and_failed or not changed
+                        or len(meta["attempts"]) >= profile["max_attempts"]):
+                    break  # at most one correction per task, and only for a delivered patch
+                if cancel():
+                    raise Cancelled("Task cancelled")
+                if (folder / "checkpoint").exists():
+                    break  # a requested checkpoint ends the run; no correction follows it
+                if profile["timeout_s"] - worker_elapsed <= 0:
+                    break  # the task's worker time budget is exhausted
+                previous = folder / f"patch-attempt-{attempt}.patch"
+                previous.write_bytes((folder / "diff.patch").read_bytes())
+                correction = ran_and_failed
+                store.update(folder, local_correction=True)
+                store.event(folder, "local_correction", attempt=attempt, patch=str(previous),
+                            failed_checks=[c["command"] for c in correction])
+            return store.update(folder, status="failed", checks_passed=False,
+                                reason=("acceptance checks failed again after one local correction"
+                                        if correction is not None else "acceptance_or_policy_failed"),
                                 finished_at=store.stamp())
         except Exception as exc:
             latest = store.read(folder / "task.json")

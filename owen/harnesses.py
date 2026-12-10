@@ -170,7 +170,9 @@ def session_id(log):
 
 
 def run(profile, prompt, folder, cancel, *, has_changes=None, opencode_version=None,
-        stop_requested=None, on_threshold=None, session=None):
+        stop_requested=None, on_threshold=None, session=None, timeout=None):
+    """Run the worker; timeout overrides the profile budget for one attempt (the local correction
+    shares the task's remaining worker time budget with the attempt before it)."""
     cmd, extra = command(profile, prompt, folder, opencode_version=opencode_version, session=session)
     home = folder / "worker-home"
     home.mkdir(exist_ok=True)
@@ -183,7 +185,7 @@ def run(profile, prompt, folder, cancel, *, has_changes=None, opencode_version=N
     if opencode and exploration_s and has_changes is not None and not has_changes():
         guard = exploration_guard(log, exploration_s, has_changes, on_threshold)
     code = execute(cmd, str(folder / "workspace"), env, log,
-                   profile["timeout_s"], cancel, profile["max_log_bytes"], watch=guard,
+                   profile["timeout_s"] if timeout is None else timeout, cancel, profile["max_log_bytes"], watch=guard,
                    stop_requested=stop_requested,
                    at_boundary=step_boundary(log) if opencode else None,
                    grace=profile.get("stop_grace_s", 300))

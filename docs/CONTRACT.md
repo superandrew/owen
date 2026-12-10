@@ -162,6 +162,24 @@ task cannot be approved or applied by the engine, even when it left a patch.
 Cancellation also reports whether it left a patch. `failure_phase` gives the phase reached and
 `queue_s` is measured separately from the interval reported by `execution_s`, which includes it.
 
+## One local correction on near-misses
+
+When the execution profile allows more than one attempt (`max_attempts = 2`), a near-miss gets
+one local correction before it is handed back: a delivered patch whose acceptance checks fail
+sends the failing checks' relevant output to the worker for exactly one further attempt, with
+the same goal, the same base commit and the same rules, in a fresh worker session in the same
+workspace with the failed patch still present, and with the task's remaining worker time budget
+shared across the attempts. `max_attempts` caps the task's total worker attempts, continuations
+included. No correction follows a cancel or a requested checkpoint (both re-checked immediately
+before the second attempt), a policy violation, a setup or infrastructure error, or an exhausted
+budget, and only a check that ran and failed triggers it: a check that could not start or that
+timed out does not. A corrected task's result carries `local_correction`; each attempt's patch
+(`patch-attempt-N.patch`), check logs and worker logs stay inspectable, and only the final
+clean-clone-verified patch can reach review. If the correction attempt ends in a checkpoint,
+`continue` resumes that attempt's session. If the correction fails again the task ends `failed`
+with the diagnosis. The repository's default profile keeps `max_attempts = 1` and production
+enables the correction separately; with `max_attempts = 1` behaviour is exactly unchanged.
+
 ## Stops keep the work
 
 A budget is never a verdict on the task. When the worker's time budget (`timeout_s`) runs out,

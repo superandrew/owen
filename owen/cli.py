@@ -287,6 +287,7 @@ def main(argv=None):
                           "checkpoint": "Request with checkpoint TASK. The worker stops at its next safe point; workspace, patch and session are kept. A verified patch at a requested checkpoint can be reviewed as is, or the task continued.",
                           "continue": "continue TASK [--note TEXT] resumes the same worker session in the same workspace with a new time budget. The note is recorded in guidance with its author. needs_input requires a note that answers the questions.",
                           "finished": "A worker that finishes with green checks is verified the same way in a fresh clone before awaiting_review; if the clean clone disagrees the task becomes checkpoint with stop_reason clean_clone_failed. Files created by project setup are listed in setup_outputs and kept out of the patch.",
+                          "local_correction": "With max_attempts = 2 in the execution profile, a delivered patch whose acceptance checks fail gets exactly one further attempt in a fresh worker session with the failing checks' relevant output, the same goal and rules, the same base commit and the remaining worker time budget. Cancel, a requested checkpoint, a policy violation, a setup or infrastructure error and an exhausted budget end without correction; only a check that ran and failed triggers it. The result carries local_correction; every attempt's patch, check logs and worker logs stay inspectable and only the final clean-clone-verified patch can reach review. The repository default profile keeps max_attempts = 1 and is unchanged.",
                           "session": "A continued run must reopen the recorded session; otherwise it stops as checkpoint with stop_reason session_mismatch or session_unconfirmed.",
                           "failures": "failed is reserved for setup failures, policy violations (forbidden paths, worker commits), check timeouts, failing checks after the worker reported completion, and infrastructure errors."
                       },
@@ -347,7 +348,7 @@ def main(argv=None):
                        "finished_at","finalized","result_status","summary","questions","report_available","checks_passed","empty_diff",
                        "review_checks","review_checks_verified",
                        "stop_reason","verified_clean_clone","setup_outputs","verification","patch_sha256","session_id","observed_session_id",
-                       "guidance","exploration_threshold_s",
+                       "guidance","exploration_threshold_s","local_correction",
                        "reason","failure_code","failure_phase","queue_s","patch_available","changed_paths","forbidden_paths","worker_committed","artifacts","checks",
                        "usage","supervisor_usage","attempts","memory","machine_before","machine_after","server_reused","native_metrics","execution_s","approved","review_note","applied",
                        "apply_note","savings","engine_version","engine_build","wait_timed_out"}
