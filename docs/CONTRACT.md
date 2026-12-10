@@ -90,7 +90,7 @@ When essential evidence is unavailable, the worker should report the missing pre
 | owen watch [TASK] / stats | Follow one task live or see time, outcomes and tokens |
 | owen configure-project --repo PATH [--check COMMAND] [--setup COMMAND] | Register external checks, setup or both. Repeat the flag for multiple commands |
 | owen review TASK --decision approve --note TEXT | Record the supervisor's review |
-| owen apply TASK | Apply an approved patch only if the source is unchanged and clean |
+| owen apply TASK | Apply an approved patch to a clean source repository, even after it has moved on, if the patch still applies |
 | owen profiles | Inspect the complete selected profile |
 | owen doctor | Inspect prerequisites without starting a model |
 | owen adopt candidate.toml | Explicitly adopt a validated candidate profile |
@@ -190,6 +190,18 @@ clean-clone-verified patch can reach review. If the correction attempt ends in a
 `continue` resumes that attempt's session. If the correction fails again the task ends `failed`
 with the diagnosis. The repository's default profile keeps `max_attempts = 1` and production
 enables the correction separately; with `max_attempts = 1` behaviour is exactly unchanged.
+
+## Applying an approved patch
+
+`owen apply TASK` refuses while the source repository is dirty, exactly as before: uncommitted
+source work is never overwritten or silently mixed with the patch. When HEAD still equals the
+task's base commit, the recorded patch is applied as before. When the source repository has
+moved on since submission, apply still delivers the patch when the base commit is an ancestor of
+the current HEAD and the patch applies without conflicts; the task records the commit it was
+applied onto in `applied_onto`. A patch that no longer applies cleanly, or a repository whose
+history diverged from the base commit, is refused with a clear message and nothing in the source
+repository changes. Applying the verified patch remains a separate step from approval, and the
+applied bytes are the reviewed ones.
 
 ## Stops keep the work
 

@@ -76,6 +76,50 @@ class EngineTests(unittest.TestCase):
         with self.assertRaises(ValueError):engine.apply(task["id"],self.state)
         self.assertEqual((self.repo/"module.py").read_text(),"user change\n")
 
+    def commit(self, name):
+        engine.git(self.repo,"-c","user.name=Test","-c","user.email=test@local","commit","-qam",name)
+        return engine.git(self.repo,"rev-parse","HEAD").decode().strip()
+
+    def approved(self):
+        task=self.submit();self.work(task)
+        engine.review(task["id"],"approve","reviewed",self.state)
+        return task
+
+    def test_apply_onto_moved_head_records_the_commit(self):
+        task=self.approved()
+        (self.repo/"other.py").write_text("unrelated later work\n")
+        engine.git(self.repo,"add","--all")
+        head=self.commit("moved on")
+        result=engine.apply(task["id"],self.state)
+        self.assertTrue(result["applied"])
+        self.assertEqual(result["applied_onto"],head)
+        self.assertEqual((self.repo/"module.py").read_text(),"value = 2\n")
+        self.assertEqual((self.repo/"other.py").read_text(),"unrelated later work\n")
+
+    def test_apply_refuses_a_patch_that_no_longer_applies(self):
+        task=self.approved()
+        (self.repo/"module.py").write_text("value = 99\n")
+        self.commit("conflicting change")
+        with self.assertRaisesRegex(ValueError,"no longer applies cleanly"):
+            engine.apply(task["id"],self.state)
+        self.assertEqual((self.repo/"module.py").read_text(),"value = 99\n")
+        self.assertEqual(engine.git(self.repo,"status","--porcelain"),b"")
+
+    def test_apply_refuses_a_diverged_source_even_when_the_patch_would_fit(self):
+        task=self.approved()
+        engine.git(self.repo,"checkout","--orphan","fresh")
+        self.commit("unrelated history")
+        with self.assertRaisesRegex(ValueError,"Source changed"):
+            engine.apply(task["id"],self.state)
+        self.assertEqual((self.repo/"module.py").read_text(),"value = 1\n")
+
+    def test_apply_at_the_base_commit_unchanged(self):
+        task=self.approved()
+        result=engine.apply(task["id"],self.state)
+        self.assertTrue(result["applied"])
+        self.assertNotIn("applied_onto",result)
+        self.assertEqual((self.repo/"module.py").read_text(),"value = 2\n")
+
     def test_no_apply_before_review(self):
         t=self.submit();self.work(t)
         with self.assertRaises(ValueError):engine.apply(t["id"],self.state)

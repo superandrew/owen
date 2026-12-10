@@ -861,16 +861,38 @@ def apply(task_id, root=None):
         if meta["status"] != "approved":
             raise ValueError("Review and approve the task before applying its patch")
         repo = meta["source_repo"]
-        if git(repo, "rev-parse", "HEAD").decode().strip() != meta["base_commit"] or git(repo, "status", "--porcelain").strip():
+        if git(repo, "status", "--porcelain").strip():
+            raise ValueError("Source changed since submission; review and rebase the patch first")
+        head = git(repo, "rev-parse", "HEAD").decode().strip()
+        moved = head != meta["base_commit"]
+        if moved and not _is_ancestor(repo, meta["base_commit"], head):
             raise ValueError("Source changed since submission; review and rebase the patch first")
         _same_patch(folder, meta)
         if not (folder / "diff.patch").read_bytes():
             return dict(meta, applied=False, apply_note="No changes")
-        git(repo, "apply", "--check", str(folder / "diff.patch"))
+        if moved:
+            # The source repository moved on since submission. Deliver the patch when it still
+            # applies to the current HEAD without conflicts; nothing changes if it does not.
+            try:
+                git(repo, "apply", "--check", str(folder / "diff.patch"))
+            except RuntimeError as exc:
+                raise ValueError("The patch no longer applies cleanly to the current source HEAD "
+                                 "(it moved past the task's base commit); rebase the patch first") from exc
+        else:
+            git(repo, "apply", "--check", str(folder / "diff.patch"))
         git(repo, "apply", str(folder / "diff.patch"))
-        meta = store.update(folder, applied=True, applied_at=store.stamp())
+        meta = store.update(folder, applied=True, applied_at=store.stamp(),
+                            **({"applied_onto": head} if moved else {}))
     _attribute(meta, root)
     return status(task_id, root)
+
+
+def _is_ancestor(repo, old, new):
+    try:
+        git(repo, "merge-base", "--is-ancestor", old, new)
+        return True
+    except RuntimeError:
+        return False
 
 
 def adopt(candidate, production=None):
