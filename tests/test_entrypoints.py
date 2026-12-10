@@ -1,10 +1,12 @@
 """Public entry points: owen is the only command; the old llm-dev name is gone.
 
-Covers the checkout scripts, the installed-command declarations and the standalone build. All fixtures are local; no model, network or GPU is involved."""
+Covers the checkout scripts, the installed-command declarations, the run verdict and the
+standalone build. All fixtures are local; no model, network or GPU is involved."""
 from io import StringIO
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -185,6 +187,135 @@ class SubmitRequestFieldTests(unittest.TestCase):
         out = run(ROOT / "bin/owen", "submit", "-h")
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn('owen submit --repo . --goal "Fix the crash" --check "python3 -m pytest"', out.stdout)
+
+
+class RunVerdictTests(unittest.TestCase):
+    """owen run ends with a compact verdict; a command-harness fixture stands in for the model.
+
+    The success example is copied from owen -h; only the repository path and the check command
+    are replaced with the fixture's equivalents. The failing run uses a check that fails."""
+
+    WORKER = ('import sys\nfrom pathlib import Path\n'
+              'Path(sys.argv[1], "module.py").write_text("value = 2\\n")\n'
+              'print(\'OWEN_RESULT {"summary":"Changed the value","questions":[],'
+              '"review_checks":["Confirm the new value on the command line"]}\')\n')
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.repo = self.root / "source"; self.repo.mkdir()
+        engine.git(self.repo, "init", "-q")
+        (self.repo / "module.py").write_text("value = 1\n")
+        (self.repo / "AGENTS.md").write_text("Project rules\n")
+        engine.git(self.repo, "add", "--all")
+        engine.git(self.repo, "-c", "user.name=Test", "-c", "user.email=test@local", "commit", "-qm", "seed")
+        self.state = self.root / "state"
+        self.env = dict(os.environ, OWEN_QUEUE_LOCK=str(self.root / "queue.lock"),
+                        OWEN_PROJECTS_DIR=str(self.root / "project-settings"),
+                        OWEN_TRANSCRIPTS=str(self.root / "transcripts"))
+        worker = self.root / "worker.py"
+        worker.write_text(self.WORKER)
+        self.profile = self.root / "profile.toml"
+        self.profile.write_text('default="test"\n[profiles.test]\nmodel="fixture"\nharness="command"\n'
+                                'external_url="http://127.0.0.1:1/v1"\ntimeout_s=10\ncommand='
+                                + json.dumps([sys.executable, str(worker), "{workspace}"]) + "\n")
+
+    def help_example(self):
+        """The one copyable run example from owen -h, aimed at the fixture repository."""
+        out = run(ROOT / "bin/owen")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        examples = [line.strip() for line in out.stdout.splitlines() if line.strip().startswith("owen run ")]
+        self.assertEqual(len(examples), 1, examples)
+        parts = shlex.split(examples[0])
+        self.assertEqual(parts[:2], ["owen", "run"])
+        for index, part in enumerate(parts):
+            if part == "--repo":
+                parts[index + 1] = str(self.repo)
+            elif part == "--check":
+                parts[index + 1] = "python3 -B -c 'from module import value; assert value == 2'"
+        return parts[2:]
+
+    def run_command(self, *args):
+        return subprocess.run([str(ROOT / "bin/owen"), "--state", str(self.state), "run",
+                               "--profile-file", str(self.profile), *args],
+                              capture_output=True, text=True, env=self.env, timeout=60)
+
+    def test_help_example_reaches_awaiting_review_in_one_invocation(self):
+        out = self.run_command(*self.help_example())
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        data = json.loads(out.stdout)  # one compact verdict, in one invocation
+        self.assertEqual(data["status"], "awaiting_review")
+        self.assertEqual(len(data["id"]), 32)
+        self.assertEqual(data["changed"], ["module.py"])
+        self.assertTrue(Path(data["diff"]["path"]).is_file())
+        self.assertGreater(data["diff"]["bytes"], 0)
+        self.assertEqual(len(data["diff"]["sha256"]), 64)
+        self.assertTrue(data["verified_clean_clone"])
+        self.assertEqual(data["checks"]["where"], "clean_clone")
+        self.assertTrue(data["checks"]["passed"])
+        self.assertEqual([row["returncode"] for row in data["checks"]["results"]], [0])
+        self.assertEqual(data["review_checks"], ["Confirm the new value on the command line"])
+        self.assertEqual(data["worker_report"]["summary"], "Changed the value")
+        self.assertIn("not independently verified", data["worker_report"]["source"])
+        self.assertIn("owen review " + data["id"], data["next"])
+        self.assertIn("--checks-verified", data["next"])  # review checks remain
+        self.assertNotIn("attempts", data)  # the verdict, not the status JSON
+        self.assertEqual((self.repo / "module.py").read_text(), "value = 1\n", "run never applies")
+
+    def test_failing_fixture_verdict_points_to_the_logs(self):
+        out = self.run_command("--repo", str(self.repo), "--goal", "Change the value to two", "--check", "false")
+        self.assertEqual(out.returncode, 1)
+        data = json.loads(out.stdout)
+        self.assertEqual(data["status"], "failed")
+        self.assertTrue(data["reason"])
+        self.assertFalse(data["checks"]["passed"])
+        results = data["checks"]["results"]
+        self.assertEqual([row["returncode"] for row in results], [1])
+        self.assertEqual(results[0]["log"], data["look_at"][0])
+        for path in data["look_at"]:
+            self.assertTrue(Path(path).is_file(), path)
+        self.assertTrue(any(path.endswith("worker.log") for path in data["look_at"]))
+        self.assertTrue(any(path.endswith("events.jsonl") for path in data["look_at"]))
+        self.assertIn("owen status " + data["id"], data["next"])
+
+    def test_full_option_keeps_the_status_json(self):
+        out = self.run_command("--repo", str(self.repo), "--goal", "A goal", "--check", "true", "--full")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        data = json.loads(out.stdout)
+        self.assertEqual(data["status"], "awaiting_review")
+        self.assertIn("attempts", data)  # the status JSON, not the verdict
+        self.assertIn("usage", data)
+        self.assertNotIn("worker_report", data)
+        self.assertNotIn("next", data)
+
+    def test_verdict_next_command_follows_the_state(self):
+        from owen import cli
+        base = {"id": "t" * 32, "artifacts": {}}
+        checkpoint = cli.verdict(dict(base, status="checkpoint", stop_reason="time_budget",
+                                      changed_paths=["module.py"], artifacts={"log": "/x/worker.log"}))
+        self.assertEqual(checkpoint["stop_reason"], "time_budget")
+        self.assertIn("owen continue " + "t" * 32, checkpoint["next"])
+        self.assertIn("owen cancel", checkpoint["next"])
+        self.assertEqual(checkpoint["look_at"], ["/x/worker.log"])
+        verified = cli.verdict(dict(base, status="checkpoint", verified_clean_clone=True,
+                                    review_checks=["Check the frame"]))
+        self.assertIn("--checks-verified", verified["next"])
+        asked = cli.verdict(dict(base, status="needs_input", questions=["Which behavior?"]))
+        self.assertIn("owen continue", asked["next"])
+        self.assertEqual(asked["worker_report"]["questions"], ["Which behavior?"])
+
+    def test_help_shows_the_run_path_and_stays_short(self):
+        out = run(ROOT / "bin/owen")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        text = out.stdout
+        self.assertEqual(len([line for line in text.splitlines() if line.strip().startswith("owen run ")]), 1)
+        self.assertIn("owen wait TASK", text)  # resume waiting for an existing id
+        self.assertIn("owen review TASK --decision approve", text)
+        self.assertLess(len(text.splitlines()), 60)
+        help_run = run(ROOT / "bin/owen", "run", "-h")
+        self.assertEqual(help_run.returncode, 0, help_run.stderr)
+        self.assertIn("--full", help_run.stdout)
 
 
 if __name__ == "__main__":

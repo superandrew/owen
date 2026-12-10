@@ -5,7 +5,9 @@ and archived guides do not change it.
 
 ## What the supervisor supplies
 
-A task is a JSON file with a natural-language goal and acceptance description.
+A task is a request with a natural-language goal and acceptance description. Give it as
+flags (`--goal`, `--acceptance`, `--context` and a repeatable `--check`) or as a JSON
+file with `--request`; the two forms cannot be mixed.
 Supply acceptance check commands in the request or register defaults externally with
 `owen configure-project`. The client repository contains its normal project files.
 The worker writes the implementation and its tests.
@@ -72,8 +74,8 @@ When essential evidence is unavailable, the worker should report the missing pre
 
 | Command | Behavior |
 |---|---|
-| owen submit --repo PATH --request task.json | Accept a task and return its ID immediately |
-| owen run --repo PATH --request task.json | Execute synchronously and return JSON |
+| owen submit --repo PATH (--goal TEXT --acceptance TEXT --context TEXT --check CMD, or --request FILE) | Accept a task and return its ID immediately |
+| owen run --repo PATH (the same request flags) | Execute synchronously and print a compact verdict; --full prints the status JSON |
 | owen status [TASK] | Read current or final task state (default: newest task) |
 | owen wait [TASK] --timeout SECONDS | Wait without spending supervisor dialogue turns |
 | owen cancel TASK | Request cancellation, including queued tasks |
@@ -97,6 +99,21 @@ The global --state option chooses a task/artifact directory. Production and labo
 different state directories. An explicitly supplied --profile-file is an experimental override;
 it never changes production. Tasks from every state directory share one queue through the
 installed engine; OWEN_QUEUE_LOCK can point tests to another queue.
+
+## The run verdict
+
+`owen run` submits the task, waits and ends with a compact JSON verdict instead of the status
+JSON. It carries the task id and status; the files touched; the diff path, size and sha256;
+each check with its result from the clean-clone verification (or the workspace checks, labelled
+as such, when verification did not run); the review checks that still need manual verification;
+the worker's own report, attributed to the worker and not independently verified; and the next
+command to review or continue. A failure or checkpoint also names the reason and `look_at`, the
+logs to read. `--full` prints the status JSON as before. Run never approves or applies: review
+and apply remain separate steps.
+
+Keep one short, dedicated session per supervised task. Rereading a long conversation dominates
+the frontier cost; the verdict replaces re-reading the task state, and the full contract stays
+available for details.
 
 ## Waiting for execution
 

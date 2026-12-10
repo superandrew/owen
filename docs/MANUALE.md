@@ -60,12 +60,26 @@ tu stesso, il comando installato è `owen`:
 |---|---|
 | `owen contract` | Per sapere quali richieste e risultati supporta la versione che stai usando. |
 | `owen doctor` | Per controllare gli strumenti disponibili e il profilo attivo. |
-| `owen submit --repo PERCORSO --request FILE.json` | Per avviare un lavoro in background e ricevere l’ID. |
+| `owen run --repo PERCORSO --goal "..." --check CMD` | Un solo comando: invia il compito, aspetta e stampa una verdict compatta. |
+| `owen submit --repo PERCORSO --goal "..." --check CMD` | Avvia un lavoro in background e ricevi l’ID (oppure `--request FILE.json`). |
 | `owen list --watch` o `owen watch ID` | Per seguire la lista dei lavori o vederne uno in dettaglio. |
 | `owen status ID` o `owen wait ID` | Per leggere lo stato o aspettare la fine. |
 | `owen checkpoint ID` | Per fermare il worker al prossimo punto sicuro senza perdere il lavoro. |
 | `owen continue ID --note "..."` | Per riprendere un lavoro fermo nella stessa sessione del worker, con una nota. |
 | `owen cancel ID` | Per chiedere di fermare quel lavoro, anche se sta ancora aspettando. |
+
+`owen run` finisce con una verdict compatta invece del JSON completo di stato: lo stato
+del compito, i file toccati, l’esito dei controlli sulla copia nuova, i punti che restano
+da verificare a mano, il rapporto del worker, dove sta la patch e il suo hash e il
+comando successivo. Con `--full` leggi il JSON di stato. Se hai già inviato il compito,
+`owen wait ID` riprende l’attesa per quell’ID. Gli stessi campi si danno con `--goal`,
+`--acceptance`, `--context` e `--check` (ripetibile), oppure con `--request FILE.json`.
+Una verdict di errore o di checkpoint dice cosa è successo e quali log leggere. Run non
+approva e non applica nulla.
+
+Se Claude Code o Codex seguiranno il compito, tieni la supervisione in una sessione breve
+e dedicata per ogni compito: rileggere una conversazione lunga domina il costo, e la
+verdict è fatta per sostituire la rilettura dello stato.
 
 `FILE.json` contiene la richiesta. Puoi tenerlo fuori dal repository. Ecco un esempio
 per un progetto Python con test nella cartella `tests`. Usa il comando di test del

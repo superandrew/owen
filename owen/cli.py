@@ -11,6 +11,12 @@ HELP = """Owen: local engine that carries out software tasks and returns a patch
 
 usage: owen <command> [options]           owen <command> -h for its options
 
+One command, from request to verdict
+  owen run --repo . --goal "Fix the crash" --check "python3 -m pytest"
+  It submits, waits and prints a compact verdict; --full prints the status JSON instead.
+  Run never approves or applies. Already submitted? owen wait TASK waits for that id.
+  At awaiting_review: owen review TASK --decision approve --note "why" records the review.
+
 Follow the work
   list [--watch]      tasks, newest last, with optional live refresh
   watch [TASK]        live view (default: the task at work, then waiting tasks)
@@ -20,7 +26,7 @@ TASK is the full id or its first characters; status, wait and events default to 
 
 Tasks
   submit              start a task in the background (--repo, --goal/--check or --request)
-  run                 run a task and wait for it
+  run                 run a task, wait and print the compact verdict (--goal/--check or --request)
   status [TASK]       task state as JSON
   wait [TASK]         wait until the task ends
   events [TASK]       the task's event log
@@ -63,6 +69,85 @@ def request_from_args(args):
     return request
 
 
+def _review_command(result):
+    """The review command the verdict suggests; --checks-verified only when checks remain."""
+    verified = " --checks-verified" if result.get("review_checks") else ""
+    return f'owen review {result.get("id")} --decision approve{verified} --note "why this is ready"'
+
+
+def _diff_summary(path):
+    """Where the exact diff is and its hash; the bytes as they lie after the run."""
+    summary = {"path": path}
+    file = Path(path) if path else None
+    if file is not None and file.is_file():
+        summary["bytes"] = file.stat().st_size
+        summary["sha256"] = engine.sha256_file(file)
+    return summary
+
+
+def _look_at(artifacts, checks):
+    """The logs to read when the run did not end in a reviewable patch, most specific first."""
+    paths = list(artifacts.get("setup_logs") or [])
+    paths.extend(row["log"] for row in checks.get("results") or [] if row.get("log"))
+    paths.extend(artifacts[key] for key in ("log", "events") if artifacts.get(key))
+    return paths
+
+
+def _next_command(result):
+    task, status = result.get("id"), result.get("status")
+    if status == "awaiting_review":
+        return _review_command(result) + f"; owen apply {task} applies the approved patch"
+    if status == "checkpoint":
+        if result.get("verified_clean_clone"):
+            return (f'owen continue {task} --note "guidance" to resume, or review the verified patch: '
+                    + _review_command(result))
+        return (f'owen continue {task} --note "guidance" to resume in the same session, '
+                f"or owen cancel {task} to end it")
+    if status == "needs_input":
+        return f"owen continue {task} --note \"answer the worker's questions\""
+    if status == "approved":
+        return f"owen apply {task} applies the approved patch"
+    if status == "rejected":
+        return "The task was rejected; nothing to apply"
+    return f"Read look_at and the reason above; owen status {task} has the full state"
+
+
+def verdict(result):
+    """The compact end-of-run summary: what happened, where the evidence is and the next command.
+
+    It replaces the full status JSON as the default output of run; --full keeps that JSON.
+    The worker's own account is attributed to the worker. Nothing here approves or applies.
+    """
+    out = {"id": result.get("id"), "status": result.get("status")}
+    for key in ("stop_reason", "failure_code", "failure_phase", "reason"):
+        if result.get(key) is not None:
+            out[key] = result[key]
+    out["changed"] = result.get("changed_paths") or []
+    artifacts = result.get("artifacts") or {}
+    out["diff"] = _diff_summary(artifacts.get("patch"))
+    verification = result.get("verification")
+    if isinstance(verification, dict) and verification.get("checks") is not None:
+        checks = {"where": "clean_clone", "passed": verification.get("passed"),
+                  "results": verification["checks"]}
+        if verification.get("note"):
+            checks["note"] = verification["note"]
+        out["verified_clean_clone"] = bool(result.get("verified_clean_clone"))
+    else:
+        checks = {"where": "workspace" if result.get("checks") else None,
+                  "passed": result.get("checks_passed")}
+        if result.get("checks"):
+            checks["results"] = result["checks"]
+    out["checks"] = checks
+    out["review_checks"] = result.get("review_checks") or []
+    out["worker_report"] = {"summary": result.get("summary"),
+                            "questions": result.get("questions") or [],
+                            "source": "the worker's own account; not independently verified"}
+    if out["status"] not in ("awaiting_review", "approved", "rejected"):
+        out["look_at"] = _look_at(artifacts, checks)
+    out["next"] = _next_command(result)
+    return out
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if not argv or argv[0] in ("-h", "--help", "help"):
@@ -74,7 +159,9 @@ def main(argv=None):
     for name in ("run", "submit"):
         q = sub.add_parser(name, formatter_class=argparse.RawDescriptionHelpFormatter,
                            epilog=('example: owen submit --repo . --goal "Fix the crash" --check "python3 -m pytest", '
-                                   "then owen wait TASK to reach review"))
+                                   "then owen wait TASK to reach review") if name == "submit" else
+                                  ('example: owen run --repo . --goal "Fix the crash" --check "python3 -m pytest" '
+                                   "-- submits, waits and prints the compact verdict; --full prints the status JSON"))
         q.add_argument("--repo", required=True)
         q.add_argument("--request", help="JSON file with the request; cannot be mixed with the field options below")
         q.add_argument("--goal", help="Goal of the task (request field \"goal\")")
@@ -84,6 +171,9 @@ def main(argv=None):
         q.add_argument("--profile")
         q.add_argument("--profile-file", help="Explicit experimental profile; does not change production")
         q.add_argument("--details", action="store_true", help="Include full measurement records")
+        if name == "run":
+            q.add_argument("--full", action="store_true",
+                           help="Print the full status JSON instead of the compact verdict")
     for name in ("status", "wait", "cancel", "events", "apply", "_work"):
         q = sub.add_parser(name)
         # Read-only commands default to the newest task; commands that act need it named.
@@ -150,6 +240,9 @@ def main(argv=None):
                                    args.state, background=args.action == "submit", enqueue=args.action == "run")
             if args.action == "run":
                 result = engine.work(result["id"], args.state)
+                if not args.full:
+                    print(json.dumps(verdict(result), ensure_ascii=False))
+                    return 1 if result.get("status") in ("failed", "cancelled", "interrupted") else 0
         elif args.action == "_work":
             result = engine.work(args.task, args.worker_state or args.state)
         elif args.action == "review":
@@ -186,6 +279,7 @@ def main(argv=None):
                                   "allowed_paths": "optional repository-relative patterns",
                                   "protected_paths": "additional repository-relative patterns to protect; agent instructions are already protected"},
                       "flow": ["submit", "status/wait/events", "review", "apply"],
+                      "verdict": "owen run ends with a compact JSON verdict instead of the status JSON: task id and status, files touched, diff path and sha256, each check's result in the clean-clone verification, review checks still needing manual verification, the worker's own report and the next command; a failure or checkpoint names the reason and the logs to read; --full prints the status JSON; nothing is approved or applied",
                       "stops": {
                           "principle": "A stop never discards work. Budgets end in review or in a resumable checkpoint, not in a failure.",
                           "time_budget": "At timeout_s the worker stops after its current model step (at most stop_grace_s later). A clean patch is verified once in a fresh clone of the base commit: if setup and checks pass and the tree is unchanged by them, the task goes to awaiting_review with stop_reason and verified_clean_clone; otherwise it becomes checkpoint.",

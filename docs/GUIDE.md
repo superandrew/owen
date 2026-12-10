@@ -54,12 +54,26 @@ yourself, use the installed `owen` command:
 |---|---|
 | `owen contract` | See what the version you are running supports. |
 | `owen doctor` | Check available tools and the active profile. |
-| `owen submit --repo PATH --request FILE.json` | Submit a task in the background and get its ID. |
+| `owen run --repo PATH --goal "..." --check CMD` | The whole path in one command: submit, wait and print a compact verdict. |
+| `owen submit --repo PATH --goal "..." --check CMD` | Submit a task in the background and get its ID (or use `--request FILE.json`). |
 | `owen list --watch` or `owen watch ID` | Follow the task list or follow one task in detail. |
 | `owen status ID` or `owen wait ID` | Get a status update or wait for the outcome. |
 | `owen checkpoint ID` | Stop the worker at its next safe point and keep its work. |
 | `owen continue ID --note "..."` | Resume a stopped task in the same worker session, with a note. |
 | `owen cancel ID` | Ask Owen to stop a task, including one that is still waiting. |
+
+`owen run` ends with a compact verdict instead of the full status: the task status, the
+files touched, the check results from the fresh copy, the points that still need manual
+verification, the worker's own report, where the patch is and its hash, and the next
+command. Add `--full` to that command to read the status JSON. If you submitted earlier,
+`owen wait ID` resumes waiting for that ID. The same flags (`--goal`, `--acceptance`,
+`--context` and a repeatable `--check`) work for `run` and `submit`; `--request
+FILE.json` remains available. A failure or checkpoint verdict says what happened and
+which logs to read. Run never approves or applies anything.
+
+If Claude Code or Codex supervises the task, keep the supervision in one short, dedicated
+session per task: rereading a long conversation dominates the cost, and the verdict is
+built to replace re-reading the task state.
 
 Save `FILE.json` outside the repository so the file itself does not make the working
 tree dirty. This example uses Python's test runner. Use the test command for your

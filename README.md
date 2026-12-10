@@ -24,6 +24,20 @@ source repository until a reviewed patch is explicitly applied.
 - Tests: python3 -B -m unittest discover -s tests -v.
 
 The installed entry point is owen; owen contract returns the public contract without reading this repository. Use doctor to inspect installed tools and the selected profile.
+Supervising a task usually needs one command:
+
+```text
+owen run --repo . --goal "Fix the crash" --check "python3 -m pytest"
+```
+
+It submits the task, waits and ends with a compact verdict (task id and status, files
+touched, the clean-clone check results, the review checks that remain, the worker's own
+report, the diff location and hash and the next command) instead of the full status JSON
+(`--full` keeps that JSON available). `owen submit` with the same flags returns the ID
+immediately and `owen wait TASK` resumes waiting for it. Review (`owen review TASK`) and
+apply (`owen apply TASK`) stay separate steps that run never performs. Keep one short,
+dedicated session per supervised task: rereading a long conversation dominates the frontier
+cost, and the verdict replaces re-reading the task state.
 To follow the work: owen watch shows the newest active task live (files changed, worker actions,
 local model tokens); owen stats lists all tasks with time, outcome, local tokens and the
 frontier tokens of the supervisor that handled them (from local transcripts). No view claims savings.
