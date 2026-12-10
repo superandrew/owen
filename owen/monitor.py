@@ -181,7 +181,7 @@ def render(task_id, root=None):
     out.append("goal   " + (t.get("goal") or "").replace("\n", " ")[:240])
     line = queue(root)
     if len(line) > 1 or (line and line[0]["id"] != task_id):
-        out.append("-- queue (one task at a time)")
+        out.append("-- queue")
         for i, q in enumerate(line):
             state = "queued" if q["status"] in WAITING else q["status"]
             mark = ">" if q["id"] == task_id else " "

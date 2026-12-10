@@ -46,10 +46,12 @@ resume the same worker session, and every patch in review was verified on a fres
 [Stops keep the work](docs/CONTRACT.md#stops-keep-the-work).
 The default profile is provisional: it is not a claim of superiority or frontier token savings.
 
-Owen runs one task at a time, because it has one local model. Keep the ID returned by
-`owen submit` and use `owen status TASK` or `owen wait TASK`. `waiting_for_turn` means the task
-waits for the one before it. Owen does not coordinate with other programs: heavy work on the
-same machine slows the model. See the [public contract](docs/CONTRACT.md#waiting-for-execution).
+Owen runs up to `max_concurrent_tasks` tasks at once: one global limit taken from the active
+production profile, default one, so installations that do not set it run a single task. Keep the
+ID returned by `owen submit` and use `owen status TASK` or `owen wait TASK`. `waiting_for_turn`
+means the task waits for a free slot; regular tasks go ahead of waiting experimental ones.
+Owen does not coordinate with other programs: heavy work on the same machine slows the model.
+See the [public contract](docs/CONTRACT.md#waiting-for-execution).
 
 ## Folder map
 

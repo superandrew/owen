@@ -41,16 +41,23 @@ def stop_group(proc):
 
 
 def execute(command, cwd, env, log, timeout, cancelled=lambda: False,
-            max_log_bytes=20000000, *, watch=None, stop_requested=None, at_boundary=None, grace=0):
+            max_log_bytes=20000000, *, watch=None, stop_requested=None, at_boundary=None, grace=0,
+            lease=None):
     """Run command; stop on cancel at once, on budget or request at a safe boundary.
 
     With at_boundary, a budget or requested stop waits until at_boundary() is true (the
     worker finished a step) for at most grace seconds, so work in progress is not cut.
+    With lease (the path of a queue slot), the child is recorded in the lease while it runs,
+    so a dead slot holder keeps its slot until the child exits or is stopped.
     """
+    if lease is not None:
+        from . import queue
     with Path(log).open("wb") as stream:
         proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                 stdout=stream, stderr=subprocess.STDOUT,
                                 start_new_session=True)
+        if lease is not None:
+            queue.track(lease, proc.pid)
         started = time.monotonic()
         pending = None
         try:
@@ -79,3 +86,5 @@ def execute(command, cwd, env, log, timeout, cancelled=lambda: False,
             return proc.returncode
         finally:
             stop_group(proc)
+            if lease is not None:
+                queue.untrack(lease, proc.pid)

@@ -89,8 +89,9 @@ project.
 
 Here is how to read the status:
 
-- **`queued` or `waiting_for_turn`** means the task was accepted. Owen runs one task
-  at a time and starts it when the one before finishes.
+- **`queued` or `waiting_for_turn`** means the task was accepted. Owen starts it when a
+  slot frees; by default one task runs at a time (the production profile's
+  `max_concurrent_tasks` can allow more).
 - **`running`, `checking` or `verifying`** means the worker is making changes or
   Owen is running the checks, first in the worker's copy and then on a fresh one.
 - **`awaiting_review`** means it is time to open the patch at `artifacts.patch`.
@@ -111,8 +112,9 @@ with `owen apply ID`. Use the same ID you followed during the task.
 
 ## What if the computer is busy with something else?
 
-Owen runs one task at a time and does not coordinate with other programs. If you use the
-computer for heavy work at the same time, the model slows down, like any other program. A task
+Owen runs one task at a time by default, and does not coordinate with other programs. The
+active production profile can raise `max_concurrent_tasks` so several tasks run at once. If you
+use the computer for heavy work at the same time, the model slows down, like any other program. A task
 that runs out of time because of it stops in `checkpoint` with its work kept, and you can
 continue it later. Tests that need a quiet machine belong to the lab.
 

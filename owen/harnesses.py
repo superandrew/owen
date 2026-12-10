@@ -170,7 +170,7 @@ def session_id(log):
 
 
 def run(profile, prompt, folder, cancel, *, has_changes=None, opencode_version=None,
-        stop_requested=None, on_threshold=None, session=None, timeout=None):
+        stop_requested=None, on_threshold=None, session=None, timeout=None, lease=None):
     """Run the worker; timeout overrides the profile budget for one attempt (the local correction
     shares the task's remaining worker time budget with the attempt before it)."""
     cmd, extra = command(profile, prompt, folder, opencode_version=opencode_version, session=session)
@@ -188,7 +188,7 @@ def run(profile, prompt, folder, cancel, *, has_changes=None, opencode_version=N
                    profile["timeout_s"] if timeout is None else timeout, cancel, profile["max_log_bytes"], watch=guard,
                    stop_requested=stop_requested,
                    at_boundary=step_boundary(log) if opencode else None,
-                   grace=profile.get("stop_grace_s", 300))
+                   grace=profile.get("stop_grace_s", 300), lease=lease)
     return code, observed_usage(profile, folder)
 
 

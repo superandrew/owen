@@ -118,10 +118,17 @@ available for details.
 ## Waiting for execution
 
 After submission, follow the returned task ID with `status`, `watch`, or `wait`.
-A task can start as `queued` and move to `waiting_for_turn` before execution. Owen runs one
-task at a time, because it has one local model. Tasks run in submission order; regular tasks
-go ahead of waiting experimental ones (submitted with --profile-file). `list` shows the tasks
-and their states; the display order is independent of dispatch.
+A task can start as `queued` and move to `waiting_for_turn` before execution. Owen runs up
+to `max_concurrent_tasks` tasks at once: one global limit taken from the active production
+profile, default 1, so installations that do not set it run a single task. A task submitted
+with an experimental --profile-file can never raise that limit, whatever its own profile says.
+When a slot frees, the highest-priority waiting task starts: regular tasks go ahead of waiting
+experimental ones (submitted with --profile-file), first-in first-out within each class. A slot
+stays taken while the task's work runs and is released when the task ends, is cancelled, stops
+at a checkpoint or its process dies; if the dead holder left worker children running, the slot
+stays taken until those children exit or are stopped. A continued task re-enters the queue. A
+cancelled or dead waiting task leaves no ticket or slot behind. `list` shows the tasks and their
+states; the display order is independent of dispatch.
 
 Owen does not coordinate with other programs. Requirement: other heavy work on the same machine
 (renders, builds, other models) slows the local model; a task that reaches its time budget

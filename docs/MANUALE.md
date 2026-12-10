@@ -95,8 +95,9 @@ progetto su cui stai lavorando:
 
 Leggi lo stato così:
 
-- **`queued` o `waiting_for_turn`**: il compito è stato ricevuto. Owen esegue un
-  compito alla volta e lo avvia quando finisce quello prima.
+- **`queued` o `waiting_for_turn`**: il compito è stato ricevuto. Owen lo avvia quando si
+  libera un posto: di norma esegue un compito alla volta (il profilo di produzione può
+  consentirne di più con `max_concurrent_tasks`).
 - **`running`, `checking` o `verifying`**: il worker è al lavoro, oppure il motore
   sta eseguendo i controlli, prima nella copia del worker e poi su una copia nuova.
 - **`awaiting_review`**: è il momento di leggere il risultato. Apri la patch indicata
@@ -116,7 +117,8 @@ con `owen apply ID`. Sostituisci sempre `ID` con quello del compito che hai segu
 
 ## Se il Mac sta facendo altro
 
-Owen esegue un compito alla volta e non si coordina con gli altri programmi. Se nel
+Owen esegue di norma un compito alla volta e non si coordina con gli altri programmi; il
+profilo di produzione può alzare `max_concurrent_tasks` per farne girare più insieme. Se nel
 frattempo usi il Mac per lavori pesanti, il modello rallenta, come qualunque programma.
 Un compito che per questo esaurisce il tempo si ferma in `checkpoint` senza perdere il
 lavoro, e puoi riprenderlo dopo. Le prove che richiedono il Mac libero sono compito del lab.

@@ -324,7 +324,10 @@ def _work(task_id, root=None, run_harness=None):
         session = None
         try:
             store.update(folder, status="waiting_for_turn", worker_pid=os.getpid())
-            handle = queue.acquire(queue.slot(), task_id, meta.get("experimental", False), cancel)
+            # The limit is one global value from the active production profile, never this
+            # task's own (possibly experimental) profile.
+            handle = queue.acquire(queue.slot(), task_id, meta.get("experimental", False), cancel, queue.limit())
+            lease = handle.path
             store.update(folder, status="preparing", queue_s=round(time.monotonic()-waiting_since, 3))
             workspace = folder / "workspace"
             continuation = meta.get("continuation")
@@ -346,7 +349,7 @@ def _work(task_id, root=None, run_harness=None):
                 store.update(folder, artifacts=dict(meta["artifacts"], setup_logs=setup_logs))
                 rc = execute(["/bin/sh", "-c", setup], str(workspace), harnesses.environment(home),
                              logfile, min(300, profile["timeout_s"]), cancel,
-                             profile["max_log_bytes"])
+                             profile["max_log_bytes"], lease=lease)
                 if rc:
                     return store.update(folder, status="failed", failure_code="setup_failed",
                                         failure_phase="preparing", reason=f"Project setup step {i + 1} exited with code {rc}",
@@ -356,7 +359,7 @@ def _work(task_id, root=None, run_harness=None):
             identity = harnesses.identity(profile, folder)
             opencode_version = identity.get("tools", {}).get("opencode", {}).get("version")
             store.update(folder, tool_identity=identity, status="starting_model")
-            proc = runtimes.start(profile, folder, cancel)
+            proc = runtimes.start(profile, folder, cancel, lease=lease)
             store.update(folder, server_reused=proc is None, machine_before=machine_snapshot())
             first = len(store.read(folder / "task.json")["attempts"]) + 1
             worker_elapsed = 0.0  # worker-phase seconds consumed; a correction shares this budget
@@ -400,7 +403,7 @@ def _work(task_id, root=None, run_harness=None):
                                                 has_changes=None if request.get("allow_empty") else has_changes,
                                                 opencode_version=opencode_version,
                                                 stop_requested=lambda: (folder / "checkpoint").exists(),
-                                                on_threshold=threshold, session=session, timeout=budget)
+                                                on_threshold=threshold, session=session, timeout=budget, lease=lease)
                 else:
                     code, usage = run_harness(profile, prompt, folder, cancel)
                 worker_elapsed += time.monotonic() - run_started
@@ -435,7 +438,7 @@ def _work(task_id, root=None, run_harness=None):
                     logfile = folder / f"check-{attempt}-{i}.log"
                     # Checks have their own budget: a worker that finished late still gets its checks run.
                     rc = execute(["/bin/sh", "-c", check], str(workspace), harnesses.environment(folder / "worker-home"),
-                                 logfile, profile.get("check_timeout_s", 300), cancel, profile["max_log_bytes"])
+                                 logfile, profile.get("check_timeout_s", 300), cancel, profile["max_log_bytes"], lease=lease)
                     checks.append({"command": check, "returncode": rc, "log": str(logfile)})
                     store.update(folder, checks=checks)
                 # Checks can change files as well.
@@ -457,7 +460,7 @@ def _work(task_id, root=None, run_harness=None):
                                         reason="No changes produced for a task that requires a patch",
                                         finished_at=store.stamp())
                 if valid:
-                    return _settle_finished(folder, meta, request, profile, cancel)
+                    return _settle_finished(folder, meta, request, profile, cancel, lease=lease)
                 if code or forbidden or head != meta["base_commit"]:
                     break
                 # One local correction before returning to the supervisor: a delivered patch whose
@@ -505,7 +508,7 @@ def _work(task_id, root=None, run_harness=None):
             if latest["status"] == "running" and isinstance(exc, (TimedOut, StopRequested, ExplorationLimit, SessionMismatch)):
                 store.update(folder, attempts=attempts, usage=total_usage(attempts))
                 _record_session(folder, profile, session, strict=False)
-                return _settle_stop(folder, meta, request, profile, cancel, exc)
+                return _settle_stop(folder, meta, request, profile, cancel, exc, lease=lease)
             if latest["status"] == "checking" and isinstance(exc, TimedOut):
                 # The worker finished; one of its checks ran past check_timeout_s. Keep the candidate.
                 details["failure_code"] = "check_timeout"
@@ -534,6 +537,9 @@ def _work(task_id, root=None, run_harness=None):
         finally:
             if proc is not None:
                 stop_group(proc)
+                if handle is not None:
+                    # The server is a tracked worker child; release it before giving the slot back.
+                    queue.untrack(handle.path, proc.pid)
             if handle is not None:
                 handle.close()
             workspace = folder / "workspace"
@@ -594,7 +600,7 @@ STOP_REASONS = ((StopRequested, "requested"), (SessionUnconfirmed, "session_unco
                 (ExplorationLimit, "exploration_limit"), (TimedOut, "time_budget"))
 
 
-def _settle_stop(folder, meta, request, profile, cancel, exc):
+def _settle_stop(folder, meta, request, profile, cancel, exc, lease=None):
     """A worker stopped before finishing: never discard its work.
 
     A clean candidate patch is verified in a fresh clone of the base commit; if it passes it goes to
@@ -615,7 +621,7 @@ def _settle_stop(folder, meta, request, profile, cancel, exc):
         return store.update(folder, status="checkpoint", failure_code=None, **facts, **common)
     store.update(folder, status="verifying", **facts)
     try:
-        verification = verify_candidate(folder, meta, request, profile, cancel)
+        verification = verify_candidate(folder, meta, request, profile, cancel, lease=lease)
     except Cancelled as cancelled:
         return store.update(folder, status="cancelled", failure_code=None, **facts,
                             **dict(common, reason=str(cancelled), failure_phase="verifying"))
@@ -632,7 +638,7 @@ def _settle_stop(folder, meta, request, profile, cancel, exc):
                         **common, **verified)
 
 
-def _settle_finished(folder, meta, request, profile, cancel):
+def _settle_finished(folder, meta, request, profile, cancel, lease=None):
     """A worker finished and its checks passed in its workspace: verify the bytes in a clean clone.
 
     Every patch that reaches review has passed setup and checks applied to a fresh clone of the
@@ -640,7 +646,7 @@ def _settle_finished(folder, meta, request, profile, cancel):
     clean clone disagrees, the work is kept as a checkpoint with the verification as diagnosis.
     """
     store.update(folder, status="verifying")
-    verification = verify_candidate(folder, meta, request, profile, cancel)
+    verification = verify_candidate(folder, meta, request, profile, cancel, lease=lease)
     store.event(folder, "verified", passed=verification["passed"], note=verification.get("note"))
     if verification["passed"]:
         return store.update(folder, status="awaiting_review", checks_passed=True,
@@ -652,7 +658,7 @@ def _settle_finished(folder, meta, request, profile, cancel):
                         failure_phase="verifying", finished_at=store.stamp())
 
 
-def verify_candidate(folder, meta, request, profile, cancel):
+def verify_candidate(folder, meta, request, profile, cancel, lease=None):
     """Apply the saved patch to a fresh clone of the base commit and run setup and checks once.
 
     The verified bytes are the bytes that can be approved: if a check changes the tree, the
@@ -671,7 +677,7 @@ def verify_candidate(folder, meta, request, profile, cancel):
         git(target, "checkout", "--quiet", "--detach", meta["base_commit"])
         for i, setup in enumerate(request["setup"]):
             logfile = folder / f"verify-setup-{i}.log"
-            rc = execute(["/bin/sh", "-c", setup], str(target), env, logfile, budget, cancel, profile["max_log_bytes"])
+            rc = execute(["/bin/sh", "-c", setup], str(target), env, logfile, budget, cancel, profile["max_log_bytes"], lease=lease)
             result["setup"].append({"command": setup, "returncode": rc, "log": str(logfile)})
             if rc:
                 result["note"] = f"Setup step {i + 1} exited with code {rc} in the clean clone"
@@ -684,7 +690,7 @@ def verify_candidate(folder, meta, request, profile, cancel):
         for i, check in enumerate(request["checks"]):
             logfile = folder / f"verify-check-{i}.log"
             try:
-                rc = execute(["/bin/sh", "-c", check], str(target), env, logfile, budget, cancel, profile["max_log_bytes"])
+                rc = execute(["/bin/sh", "-c", check], str(target), env, logfile, budget, cancel, profile["max_log_bytes"], lease=lease)
             except TimedOut:
                 rc = None
             result["checks"].append({"command": check, "returncode": rc, "log": str(logfile)})

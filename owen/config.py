@@ -51,6 +51,7 @@ def resolve(name=None, config=None):
                                    ("stop_grace_s", 300, 0, 1800),
                                    ("check_timeout_s", 300, 1, 3600),
                                    ("max_attempts", 1, 1, 2),
+                                   ("max_concurrent_tasks", 1, 1, 64),
                                    ("max_output_tokens", 131072, 1, 262144),
                                    ("max_log_bytes", 20000000, 1024, 100000000)):
         value = p.get(key, default)

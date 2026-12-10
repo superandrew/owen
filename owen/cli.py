@@ -299,8 +299,8 @@ def main(argv=None):
                       },
                       "scheduling": {
                           "queued": "Task accepted and pending dispatch",
-                          "waiting_for_turn": "Owen runs one task at a time; this one waits for the task before it to finish",
-                          "order": "Tasks run in submission order; regular tasks go ahead of waiting experiments (tasks submitted with --profile-file).",
+                          "waiting_for_turn": "Owen runs up to max_concurrent_tasks tasks at once (one global limit from the active production profile, default one); this one waits for a free slot",
+                          "order": "When a slot frees, the highest-priority waiting task starts: regular tasks go ahead of waiting experiments (tasks submitted with --profile-file), first-in first-out within each class. An experimental profile can never raise the limit.",
                           "machine": "Owen does not coordinate with other programs. Other heavy work on the machine (renders, builds, games) slows the local model and can make a task reach its time budget; it then ends in checkpoint, not in a failure.",
                           "follow": "Use status or wait with the task ID returned by submit"
                       },

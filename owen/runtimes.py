@@ -19,7 +19,9 @@ def healthy(profile):
         return False
 
 
-def start(profile, folder, cancel):
+def start(profile, folder, cancel, lease=None):
+    """Start the task's model server; with lease (a queue slot path) the server is recorded
+    there while it runs, so a dead slot holder keeps its slot until the server exits."""
     if profile["harness"] == "command":
         return None
     if healthy(profile):
@@ -36,12 +38,16 @@ def start(profile, folder, cancel):
     env = os.environ.copy()
     env.update(extra)
     env.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+    if lease is not None:
+        from . import queue
     stream = (folder / "server.log").open("ab")
     try:
         proc = subprocess.Popen(cmd, stdout=stream, stderr=subprocess.STDOUT,
                                 start_new_session=True, env=env)
     finally:
         stream.close()
+    if lease is not None:
+        queue.track(lease, proc.pid)
     deadline = time.monotonic() + profile["startup_timeout_s"]
     try:
         while not healthy(profile):
@@ -55,6 +61,8 @@ def start(profile, folder, cancel):
         return proc
     except BaseException:
         stop_group(proc)
+        if lease is not None:
+            queue.untrack(lease, proc.pid)
         raise
 
 
