@@ -110,6 +110,22 @@ After reviewing the patch, the supervisor can record an approval with
 `owen review ID --decision approve --note "Why this is ready"` and apply it
 with `owen apply ID`. Use the same ID you followed during the task.
 
+## One local correction on near-misses
+
+The production profile sets `max_attempts = 2`. When the patch a task delivers fails its
+acceptance checks, Owen gives it exactly one further attempt before handing it back: the
+same goal, the same base commit and the same rules, in a fresh worker session in the same
+working copy, and the task's remaining worker time is shared between the two attempts.
+You see it in the result: the task records two attempts, each with its own patch
+(`patch-attempt-N.patch`), check logs and worker logs, and the result carries
+`local_correction`. If the correction fails again the task ends `failed` with the
+diagnosis, and only the final clean-clone-verified patch can reach review. No correction
+follows a cancel, a requested checkpoint, a policy violation, a setup or infrastructure
+error, or an exhausted budget; only a check that ran and failed counts, not one that
+could not start. With `max_attempts = 1` the behaviour is exactly as before — the
+repository's default profile keeps that value. See the
+[contract](CONTRACT.md#one-local-correction-on-near-misses).
+
 ## What if the computer is busy with something else?
 
 Owen runs one task at a time by default, and does not coordinate with other programs. The

@@ -115,6 +115,23 @@ Quando la patch è stata verificata, il supervisor può registrare la review con
 `owen review ID --decision approve --note "Motivo dell’approvazione"` e applicarla
 con `owen apply ID`. Sostituisci sempre `ID` con quello del compito che hai seguito.
 
+## Una correzione locale per i risultati a un passo
+
+Il profilo di produzione abilita `max_attempts = 2`. Quando la patch consegnata da un
+compito non supera i controlli di accettazione, Owen le concede esattamente un tentativo
+di correzione locale prima di restituire il lavoro: stesso obiettivo, stesso commit di
+partenza e stesse regole, in una nuova sessione del worker nella stessa copia di lavoro;
+il tempo che resta del compito è condiviso tra i due tentativi. Lo vedi nel risultato: il
+compito registra due tentativi, ognuno con la sua patch (`patch-attempt-N.patch`), i log
+dei controlli e i log del worker, e il risultato porta `local_correction`. Se la
+correzione fallisce di nuovo, il compito termina in `failed` con la diagnosi, e solo la
+patch finale, verificata su una copia nuova, può arrivare alla review. Nessuna correzione
+segue una cancel, un checkpoint richiesto, una violazione delle regole, un errore di
+preparazione o d'infrastruttura o il tempo esaurito; conta solo un controllo che è
+partito ed è fallito, non uno che non è riuscito a iniziare. Con `max_attempts = 1` il
+comportamento è esattamente com'era: è il profilo predefinito del repository. Vedi il
+[contratto](CONTRACT.md#one-local-correction-on-near-misses).
+
 ## Se il Mac sta facendo altro
 
 Owen esegue di norma un compito alla volta e non si coordina con gli altri programmi; il
