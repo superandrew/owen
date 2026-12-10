@@ -6,7 +6,10 @@ lock) for as long as it runs. The server belongs to none of the tasks: it is sta
 own session and an independent supervisor process stops it once its last user releases the
 lease or dies, so a task ending or dying never takes the server down for the tasks still
 using it, and the server is never left running with no users. Profiles with
-manage_server = false keep using an external server exactly as before."""
+manage_server = false keep using an external server exactly as before. The shared log is
+appended across tasks and restarts, so each task's spans in it are recorded as it joins and
+releases; native metrics read only a task's own spans and say so when concurrent tasks make
+the requests impossible to attribute."""
 import hashlib
 import json
 import os
@@ -110,11 +113,12 @@ class ServerSession:
     supervisor stops it only when no task holds a lease anymore. The hold never touches the
     queue slot: an ended or dead task gives its slot back by the queue's own rules."""
 
-    def __init__(self, directory, pid, started, lease=None):
+    def __init__(self, directory, pid, started, lease=None, usage=None):
         self.directory = Path(directory)
         self.pid = pid
         self.started = started
         self._lease = lease
+        self._usage = Path(usage) if usage is not None else None
 
     @property
     def reused(self):
@@ -126,6 +130,146 @@ class ServerSession:
         handle, self._lease = self._lease, None
         if handle is not None:
             handle.close()
+        if self._usage is not None:
+            # The shared log is appended across tasks: this task's span in it ends here, so
+            # later requests of other tasks are never counted as this task's own.
+            _close_span(self.directory, self._usage)
+
+
+def _usage_path(directory, folder):
+    """Where a task's spans in the shared server log are recorded."""
+    return Path(directory) / "usage" / f"{Path(folder).name}.json"
+
+
+def _log_size(directory):
+    """The current size of the shared server log: the offset new log lines will get."""
+    path = Path(directory) / "server.log"
+    return path.stat().st_size if path.exists() else 0
+
+
+def _lease_held(directory, name):
+    """True when a live task currently holds this user lease (the lease file alone is not enough)."""
+    path = Path(directory) / "users" / f"{name}.lock"
+    if not path.exists():
+        return False
+    try:
+        handle = store.lock(path, nonblocking=True)
+    except BlockingIOError:
+        return True
+    handle.close()
+    return False
+
+
+def _mark_usage(directory, folder):
+    """Open this task's span in the shared server log at the current offset."""
+    usage = _usage_path(directory, folder)
+    offset = _log_size(directory)
+    try:
+        record = store.read(usage)
+    except (FileNotFoundError, ValueError):
+        record = None
+    segments = (record or {}).get("segments") or []
+    if segments and segments[-1].get("end") is None:
+        # A span left open by an earlier run of this same task ended when that run ended.
+        segments[-1]["end"] = offset
+    segments.append({"start": offset, "end": None})
+    store.atomic(usage, {"segments": segments})
+
+
+def _close_span(directory, usage):
+    """Close this task's still-open spans at the current log offset."""
+    try:
+        record = store.read(usage)
+    except (FileNotFoundError, ValueError):
+        return
+    offset = _log_size(directory)
+    changed = False
+    for segment in (record or {}).get("segments") or []:
+        if segment.get("end") is None:
+            segment["end"] = offset
+            changed = True
+    if changed:
+        store.atomic(usage, record)
+
+
+def _close_departed(directory):
+    """Close the spans of tasks whose leases are gone: they can no longer be served.
+
+    Runs while a new task joins, under the lifecycle lock. A span left open by a departed
+    task ends where the log stands now; requests nobody made in between do not exist."""
+    usage_dir = Path(directory) / "usage"
+    if not usage_dir.is_dir():
+        return
+    offset = _log_size(directory)
+    for path in sorted(usage_dir.glob("*.json")):
+        try:
+            record = store.read(path)
+        except (FileNotFoundError, ValueError):
+            continue
+        changed = False
+        for segment in (record or {}).get("segments") or []:
+            if segment.get("end") is None and not _lease_held(directory, path.stem):
+                segment["end"] = offset
+                changed = True
+        if changed:
+            store.atomic(path, record)
+
+
+def _own_span(directory, folder):
+    """Scope this task's use of the shared server log into byte spans.
+
+    Returns None when the task never recorded a join on this server. Otherwise a dict with
+    the task's log spans (start, end; end None means still running) and the names of the
+    tasks that held the server at the same time, whose requests cannot be told apart."""
+    directory = Path(directory)
+    own = _usage_path(directory, folder)
+    try:
+        record = store.read(own)
+    except (FileNotFoundError, ValueError):
+        return None
+    segments = (record or {}).get("segments") or []
+    if not segments:
+        return None
+    size = _log_size(directory)
+
+    def bounds(segment):
+        return segment.get("start"), size if segment.get("end") is None else segment["end"]
+
+    mine = [bounds(segment) for segment in segments]
+    concurrent = []
+    for path in sorted((directory / "usage").glob("*.json")):
+        if path == own:
+            continue
+        try:
+            other = store.read(path)
+        except (FileNotFoundError, ValueError):
+            continue
+        for segment in (other or {}).get("segments") or []:
+            start, end = bounds(segment)
+            if any(start < my_end and my_start < end for my_start, my_end in mine):
+                concurrent.append(path.stem)
+                break
+    return {"segments": mine, "concurrent": concurrent}
+
+
+def _slice_log(path, segments):
+    """The log text of the given byte spans, or None when a span no longer fits the file.
+
+    A recorded end beyond the file means the log was truncated or rotated: the bytes at those
+    offsets are now another task's, so the span cannot be read at all."""
+    size = path.stat().st_size
+    chunks = []
+    for start, end in segments:
+        if start is None or start < 0 or start > size:
+            return None
+        if end is None:
+            end = size
+        elif end > size:
+            return None
+        with open(path, "rb") as stream:
+            stream.seek(start)
+            chunks.append(stream.read(end - start))
+    return b"".join(chunks).decode(errors="replace")
 
 
 def start(profile, folder, cancel):
@@ -230,7 +374,9 @@ def _join(profile, folder, directory, state, *, started):
     # counts leases to decide when the server has no users left.
     lease = store.lock(directory / "users" / f"{Path(folder).name}.lock")
     _ensure_supervisor(directory)
-    return ServerSession(directory, state["pid"], started, lease)
+    _close_departed(directory)
+    _mark_usage(directory, folder)
+    return ServerSession(directory, state["pid"], started, lease, _usage_path(directory, folder))
 
 
 def supervise(directory, poll_s=0.5, grace_s=5.0):
@@ -279,15 +425,39 @@ def observations(folder, profile):
     import re
     path = folder / "server.log"
     source = "task-owned Splash server.log"
+    span = None
     if not path.exists():
-        # A shared managed server logs to its own directory, not to the task's folder.
+        # A shared managed server logs to its own directory, not to the task's folder. The log
+        # is appended across tasks and restarts, so only this task's own spans of it are read.
         port = (profile.get("model_spec") or {}).get("port")
         shared = runtime_dir() / str(port) / "server.log" if port else None
         if shared is not None and shared.exists():
             path, source = shared, "shared Splash server.log"
+            span = _own_span(shared.parent, folder)
     if profile["model_spec"]["backend"] != "splash" or not path.exists():
         return {"availability": "unavailable", "decode_tps": None, "ttft_s": None}
-    text = path.read_text(errors="replace")
+    if span is None:
+        # A shared log without this task's recorded spans cannot be scoped to the task: its
+        # requests cannot be told apart from those of earlier tasks or tasks running alongside.
+        if source.startswith("shared"):
+            return {"availability": "unavailable", "decode_tps": None, "ttft_s": None,
+                    "source": source,
+                    "note": "The task did not record a span on the shared server.log, so no request in it can be attributed to this task alone."}
+        text = path.read_text(errors="replace")
+    elif span["concurrent"]:
+        # Concurrent tasks share one log and the log does not identify the task per request:
+        # the totals would mix tasks, so they are not presented as this task's own.
+        return {"availability": "ambiguous", "decode_tps": None, "ttft_s": None, "source": source,
+                "concurrent_tasks": span["concurrent"],
+                "note": ("Tasks ran on the shared model server at the same time and the shared log does not identify "
+                         "which task each request belongs to, so no per-task request totals are reported.")}
+    else:
+        text = _slice_log(path, span["segments"])
+        if text is None:
+            return {"availability": "unavailable", "decode_tps": None, "ttft_s": None,
+                    "source": source,
+                    "note": "The task's spans no longer fit the shared server.log (truncated or rotated); attribution is impossible."}
+        source = "shared Splash server.log, this task's exclusive spans"
     matches = re.findall(r"Done .*?TTFT ([0-9.]+)s .*?([0-9.]+) tok/s", text)
     if not matches:
         return {"availability": "unavailable", "decode_tps": None, "ttft_s": None}

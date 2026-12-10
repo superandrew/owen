@@ -453,5 +453,155 @@ class SharedRuntimeTests(unittest.TestCase):
                             process.wait(timeout=5)
 
 
+class SharedMetricsScopingTests(unittest.TestCase):
+    """A task's native_metrics on the shared server.log count only its own requests.
+
+    Fixture logs stand in for the Splash server log: no model, server process or network.
+    The task spans are recorded exactly as the shared-server lifecycle does: a span opens
+    when the task joins, closes when it releases, and spans left by tasks whose leases are
+    gone close when the next task joins."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="owen-metrics-")
+        self.addCleanup(self._tmp.cleanup)
+        self.base = Path(self._tmp.name)
+        environ = patch.dict(os.environ, {"OWEN_RUNTIME_DIR": str(self.base / "runtime")})
+        environ.start()
+        self.addCleanup(environ.stop)
+        self.runtime = Path(os.environ["OWEN_RUNTIME_DIR"]) / "9999"
+        self.runtime.mkdir(parents=True)
+        self.log = self.runtime / "server.log"
+        from owen import runtimes
+        self.runtimes = runtimes
+        self.profile = {"model_spec": {"backend": "splash", "port": 9999}}
+
+    # --- fixture log scaffolding -----------------------------------------------------------
+
+    def append(self, count, prompt=1000, cached=400, out=20):
+        """Log `count` finished Splash requests, each with its start line."""
+        with self.log.open("a") as stream:
+            for n in range(1, count + 1):
+                stream.write(f"Started · request {n}\n")
+                stream.write(f"Done · request {n} · input {prompt:,} · cached {cached:,} "
+                             f"· output {out} · TTFT 0.9s · 128.0 tok/s\n")
+
+    def join(self, label):
+        """A task's folder joining the shared server: its span opens at the current offset."""
+        folder = self.base / ("task-" + label)
+        folder.mkdir()
+        self.runtimes._mark_usage(self.runtime, folder)
+        return folder
+
+    def leave(self, folder):
+        self.runtimes._close_span(self.runtime, self.runtimes._usage_path(self.runtime, folder))
+
+    def observe(self, folder):
+        return self.runtimes.observations(folder, self.profile)
+
+    # --- tests ------------------------------------------------------------------------------
+
+    def test_a_solo_task_on_the_shared_server_keeps_complete_metrics(self):
+        earlier = self.join("earlier")
+        self.append(2)
+        self.leave(earlier)
+        mine = self.join("mine")
+        self.append(3)
+        self.leave(mine)
+        obs = self.observe(mine)
+        self.assertEqual(obs["availability"], "server_reported")
+        self.assertIn("exclusive spans", obs["source"])
+        # Only this task's three requests, never the two logged before it joined.
+        self.assertEqual(len(obs["requests"]), 3)
+        self.assertEqual(obs["totals"], {"prompt_tokens": 3000, "cached_prompt_tokens": 1200,
+                                         "completion_tokens": 60, "uncached_prompt_tokens": 1800})
+        self.assertTrue(obs["request_coverage"]["complete"])
+        self.assertEqual(obs["decode_tps"], [128.0, 128.0, 128.0])
+        self.assertEqual(obs["ttft_s"], [0.9, 0.9, 0.9])
+        # The earlier task keeps its own two requests.
+        self.assertEqual(len(self.observe(earlier)["requests"]), 2)
+
+    def test_concurrent_tasks_get_ambiguous_metrics_instead_of_mixed_totals(self):
+        first = self.join("first")
+        self.append(1)
+        second = self.join("second")  # first is still running: the tasks overlap
+        self.append(2)
+        self.leave(second)
+        for folder, other in ((first, "task-second"), (second, "task-first")):
+            obs = self.observe(folder)
+            self.assertEqual(obs["availability"], "ambiguous")
+            self.assertIn(other, obs["concurrent_tasks"])
+            self.assertTrue(obs["note"])
+            # No totals are presented as the task's own.
+            self.assertNotIn("totals", obs)
+            self.assertNotIn("requests", obs)
+            self.assertIsNone(obs["decode_tps"])
+            self.assertIsNone(obs["ttft_s"])
+
+    def test_a_task_that_ran_alone_after_another_ended_keeps_full_metrics(self):
+        first = self.join("first")
+        self.append(2)
+        self.leave(first)
+        second = self.join("second")
+        self.append(1, prompt=500, cached=100, out=50)
+        self.leave(second)
+        obs = self.observe(second)
+        self.assertEqual(obs["availability"], "server_reported")
+        self.assertEqual(obs["totals"], {"prompt_tokens": 500, "cached_prompt_tokens": 100,
+                                         "completion_tokens": 50, "uncached_prompt_tokens": 400})
+        self.assertEqual(len(self.observe(first)["requests"]), 2)
+
+    def test_a_task_that_died_before_another_joined_does_not_contaminate_it(self):
+        dead = self.join("dead")
+        self.append(2)
+        # The task dies: no release, its span stays open. The next join closes departed spans.
+        self.runtimes._close_departed(self.runtime)
+        later = self.join("later")
+        self.append(1)
+        self.leave(later)
+        obs = self.observe(later)
+        self.assertEqual(obs["availability"], "server_reported")
+        self.assertEqual(len(obs["requests"]), 1)
+        # The dead task's span closed where the log stood when it departed: its own requests only.
+        self.assertEqual(len(self.observe(dead)["requests"]), 2)
+
+    def test_a_running_task_sees_its_own_live_requests(self):
+        mine = self.join("live")
+        self.append(2)
+        obs = self.observe(mine)  # the task has not released yet
+        self.assertEqual(obs["availability"], "server_reported")
+        self.assertEqual(len(obs["requests"]), 2)
+
+    def test_a_shared_log_without_a_recorded_span_is_unavailable(self):
+        self.append(2)
+        mine = self.base / "task-norecord"
+        mine.mkdir()
+        obs = self.observe(mine)
+        self.assertEqual(obs["availability"], "unavailable")
+        self.assertIsNone(obs["decode_tps"])
+        self.assertTrue(obs["note"])
+
+    def test_a_task_owned_log_still_wins_over_the_shared_one(self):
+        folder = self.base / "task-owned"
+        folder.mkdir()
+        folder.joinpath("server.log").write_text(
+            "Started · request 1\nDone · request 1 · input 10 · cached 2 · output 3 · TTFT 0.5s · 64.0 tok/s\n")
+        self.join("shared-other")
+        self.append(5)
+        obs = self.observe(folder)
+        self.assertEqual(obs["availability"], "server_reported")
+        self.assertEqual(obs["source"], "task-owned Splash server.log")
+        self.assertEqual(obs["decode_tps"], [64.0])
+
+    def test_a_truncated_shared_log_cannot_be_attributed(self):
+        mine = self.join("mine")
+        self.append(2)
+        self.leave(mine)
+        self.log.write_text("Started · request 1\n")  # the recorded span no longer fits
+        obs = self.observe(mine)
+        self.assertEqual(obs["availability"], "unavailable")
+        self.assertIsNone(obs["decode_tps"])
+        self.assertTrue(obs["note"])
+
+
 if __name__ == "__main__":
     unittest.main()

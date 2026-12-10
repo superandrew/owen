@@ -244,6 +244,14 @@ rounded estimates. Attempt counters are retained, including interrupted attempts
 Native GPU memory peaks and token-generation latency are not inferred from these partial
 measurements.
 
+native_metrics holds the model server's own request figures for the task. They count only the
+task's own requests: with one task at a time the task-owned server.log is read as before; with
+a shared managed server the log is appended across tasks, so the task's recorded spans of it
+are read and a task that ran alone keeps complete metrics. When concurrent tasks made the
+shared log impossible to attribute per request, the metrics say so (availability "ambiguous"
+with a note and the concurrent task names) instead of presenting mixed totals as the task's
+own; a task-owned log or an unattributable span reads as "unavailable".
+
 supervisor_usage holds frontier tokens attributed from local Claude Code and Codex transcripts
 that name the task: from the human turn that led to its first mention to its last mention.
 It is refreshed at review, apply and stats. Tasks handled together share responses
