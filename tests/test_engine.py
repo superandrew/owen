@@ -600,8 +600,87 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(active)
         self.assertIn("read   module.py",text)
         self.assertIn("plain line",text)
+        self.assertIn("-- local model tokens (server-reported)",text)
         self.assertIn("prompt 2,000 (cached 500, new 1,500)  output 30",text)
         self.assertEqual(monitor.stats(self.state)["summary"]["local_tokens"]["uncached_prompt_tokens"],1500)
+
+    # The same token line for tasks on the shared managed server: exclusive spans show
+    # figures, concurrent tasks make them ambiguous, and anything else shows a reason.
+
+    def shared_runtime_fixture(self,port=9999):
+        """A shared managed server log directory; task profiles then point at its port."""
+        from owen import runtimes
+        runtime=self.root/"shared-runtime"/str(port);runtime.mkdir(parents=True)
+        environ=patch.dict(os.environ,{"OWEN_RUNTIME_DIR":str(self.root/"shared-runtime")})
+        environ.start();self.addCleanup(environ.stop)
+        return runtimes,runtime
+
+    def to_shared_profile(self,folder,port=9999):
+        profile=store.read(folder/"profile.json")
+        profile["model_spec"]["backend"]="splash"
+        profile["model_spec"]["port"]=port
+        store.atomic(folder/"profile.json",profile)
+
+    def splash_log(self,runtime,count,prompt=1000,cached=400,out=20):
+        with (runtime/"server.log").open("a") as stream:
+            for n in range(1,count+1):
+                stream.write(f"Started · request {n}\n")
+                stream.write(f"Done · request {n} · input {prompt:,} · cached {cached:,}"
+                             f" · output {out} · TTFT 0.9s · 128.0 tok/s\n")
+
+    def test_watch_shows_shared_server_metrics_scoped_to_the_task(self):
+        from owen import monitor
+        task=self.submit()
+        folder=engine.task_dir(task["id"],self.state)
+        runtimes,runtime=self.shared_runtime_fixture()
+        self.to_shared_profile(folder)
+        runtimes._mark_usage(runtime,folder)
+        self.splash_log(runtime,2)
+        runtimes._close_span(runtime,runtimes._usage_path(runtime,folder))
+        text,_=monitor.render(task["id"],self.state)
+        self.assertIn("-- local model tokens (server-reported)",text)
+        self.assertIn("requests 2  prompt 2,000 (cached 800, new 1,200)  output 40  last 128.0 tok/s",text)
+        self.assertNotIn("not observable",text)
+        self.assertEqual(monitor.stats(self.state)["summary"]["local_tokens"]["uncached_prompt_tokens"],1200)
+
+    def test_watch_shows_ambiguous_shared_metrics_and_names_concurrent_tasks(self):
+        from owen import monitor
+        a=self.submit();b=self.submit()
+        a_dir=engine.task_dir(a["id"],self.state);b_dir=engine.task_dir(b["id"],self.state)
+        runtimes,runtime=self.shared_runtime_fixture()
+        self.to_shared_profile(a_dir);self.to_shared_profile(b_dir)
+        runtimes._mark_usage(runtime,a_dir)
+        self.splash_log(runtime,1)
+        runtimes._mark_usage(runtime,b_dir)  # while a still holds the server: they overlap
+        self.splash_log(runtime,1)
+        runtimes._close_span(runtime,runtimes._usage_path(runtime,b_dir))
+        for task,other in ((a,b),(b,a)):
+            text,_=monitor.render(task["id"],self.state)
+            self.assertIn("-- local model tokens (ambiguous on the shared server)",text)
+            self.assertIn(other["id"][:8],text)  # the concurrent task is named
+            self.assertNotIn("prompt 1,000",text)  # no mixed totals presented as this task's own
+            self.assertNotIn("not observable",text)
+        self.assertIsNone(monitor.stats(self.state)["summary"]["local_tokens"])
+
+    def test_watch_shows_the_reason_when_shared_metrics_are_unavailable(self):
+        from owen import monitor
+        task=self.submit()
+        folder=engine.task_dir(task["id"],self.state)
+        runtimes,runtime=self.shared_runtime_fixture()
+        self.to_shared_profile(folder)
+        self.splash_log(runtime,2)  # a shared log this task never recorded a span on
+        text,_=monitor.render(task["id"],self.state)
+        self.assertIn("-- local model tokens",text)
+        self.assertIn("did not record a span",text)  # the reason, not the old fixed message
+        self.assertNotIn("not observable",text)
+        # A span that no longer fits the (truncated) shared log reports its own reason.
+        runtimes._mark_usage(runtime,folder)
+        self.splash_log(runtime,1)
+        runtimes._close_span(runtime,runtimes._usage_path(runtime,folder))
+        (runtime/"server.log").write_text("Started · request 1\n")
+        text,_=monitor.render(task["id"],self.state)
+        self.assertIn("no longer fit",text)
+        self.assertNotIn("not observable",text)
 
     # Frontier attribution from local transcripts.
     def transcript(self, name, rows):

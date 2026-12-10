@@ -101,18 +101,41 @@ def _seconds(t):
         return None
 
 
-def local_tokens(folder):
-    """Server-reported tokens of the task-owned model server, or None when not observable."""
+NO_SERVER_LOG = "not observable (no task-owned server log)"
+TOKEN_HEADERS = {"server_reported": "local model tokens (server-reported)",
+                 "ambiguous": "local model tokens (ambiguous on the shared server)",
+                 "unavailable": "local model tokens"}
+
+
+def local_token_view(folder):
+    """What the token line can honestly show for this task.
+
+    Figures when the model server lets this task's requests be read alone: a task-owned log,
+    or this task's exclusive spans of the shared managed server log. Otherwise a short
+    reason: ambiguous when concurrent tasks on the shared server make the requests
+    impossible to attribute, or the specific reason the metrics are unavailable."""
     try:
         profile = store.read(folder / "profile.json")
         obs = runtimes.observations(folder, profile)
     except (OSError, ValueError, KeyError):
-        return None
-    if obs.get("availability") != "server_reported":
-        return None
-    return dict(obs["totals"], requests=len(obs["requests"]),
-                complete=obs["request_coverage"]["complete"],
-                decode_tps=obs["decode_tps"][-1] if obs["decode_tps"] else None)
+        return {"availability": "unavailable", "reason": NO_SERVER_LOG}
+    if obs.get("availability") == "server_reported":
+        return {"availability": "server_reported", "source": obs.get("source"),
+                "tokens": dict(obs["totals"], requests=len(obs["requests"]),
+                               complete=obs["request_coverage"]["complete"],
+                               decode_tps=obs["decode_tps"][-1] if obs["decode_tps"] else None)}
+    if obs.get("availability") == "ambiguous":
+        names = ", ".join(name[:8] for name in obs.get("concurrent_tasks") or [])
+        return {"availability": "ambiguous",
+                "reason": f"ambiguous: tasks {names or 'unknown'} ran on the shared server at the same"
+                          f" time; its log cannot say which request was whose"}
+    return {"availability": "unavailable", "reason": obs.get("note") or NO_SERVER_LOG}
+
+
+def local_tokens(folder):
+    """Server-reported tokens of the task's own requests, or None when the log cannot be
+    scoped to this task alone (concurrent tasks, a rotated log, or no log at all)."""
+    return local_token_view(folder).get("tokens")
 
 
 def agent_steps(folder, keep=12):
@@ -206,14 +229,15 @@ def render(task_id, root=None):
             out.append("   new: " + " ".join(files["new"]))
     out.append("-- worker")
     out.extend("   " + s for s in agent_steps(folder) or ["nothing yet"])
-    tok = local_tokens(folder)
-    out.append("-- local model tokens (server-reported)")
+    view = local_token_view(folder)
+    tok = view.get("tokens")
+    out.append("-- " + TOKEN_HEADERS.get(view["availability"], "local model tokens"))
     if tok:
         out.append(f"   requests {tok['requests']}  prompt {_n(tok['prompt_tokens'])} (cached {_n(tok['cached_prompt_tokens'])},"
                    f" new {_n(tok['uncached_prompt_tokens'])})  output {_n(tok['completion_tokens'])}"
                    f"  last {tok['decode_tps'] or '-'} tok/s")
     else:
-        out.append("   not observable (no task-owned server log)")
+        out.append("   " + view["reason"])
     f = frontier.load(folder)
     if f and f.get("availability") == "attributed":
         out.append(f"-- frontier (supervisor) tokens so far, {f['responses']} responses: cache read {_n(f['cache_read_tokens'])},"
