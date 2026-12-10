@@ -52,10 +52,15 @@ def event(folder, kind, **fields):
         f.write(json.dumps(row) + "\n")
 
 
-def lock(path, nonblocking=False):
+def lock(path, nonblocking=False, create=True):
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    f = path.open("a")
+    if create:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        f = path.open("a")
+    else:
+        # Never create the record: a missing file means its holder already gave back or lost
+        # the slot, and recreating it would leave an empty record behind.
+        f = path.open("r")
     try:
         fcntl.flock(f, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
     except BaseException:

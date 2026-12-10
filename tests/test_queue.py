@@ -390,6 +390,39 @@ while True:
 """
 
 
+# A waiter that only sweeps: it takes the scheduler lock and runs the queue's sweep pass in a
+# loop until its deadline, hammering the same lease files the releaser gives back.
+SWEEPER = """
+import sys
+import time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from owen import queue, store
+directory, seconds = Path(sys.argv[2]), float(sys.argv[3])
+deadline = time.monotonic() + seconds
+while time.monotonic() < deadline:
+    with store.lock(directory / "scheduler.lock"):
+        queue._sweep(directory)
+"""
+
+# A task that repeatedly takes a slot and gives it straight back, until its deadline.
+RELEASER = """
+import sys
+import time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from owen import queue
+slot, label, seconds = Path(sys.argv[2]), sys.argv[3], float(sys.argv[4])
+deadline = time.monotonic() + seconds
+count = 0
+while time.monotonic() < deadline:
+    handle = queue.acquire(slot, f"{label}-{count}", False, lambda: False, 1)
+    handle.close()
+    count += 1
+print(count)
+"""
+
+
 def ticket_path(slot, label):
     return slot.with_name(slot.name + ".queue") / "tickets" / f"{label}.json"
 
@@ -659,6 +692,89 @@ class QueueTests(unittest.TestCase):
                     if proc.poll() is None:
                         proc.kill()
                         proc.wait(timeout=5)
+
+    def test_release_between_listing_and_reading_a_lease_never_breaks_a_waiter(self):
+        """A slot given back between a sweep listing the leases and reading one is freed.
+
+        The sweep must not crash, must not leave an empty or partial record behind (the old
+        lock helper created the vanished file empty, so the waiter died on an empty JSON and
+        the slot stayed counted as taken forever), and the queue must admit the next task."""
+        from owen import queue, store
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            slot = root / "queue.lock"
+            queue_dir = slot.with_name(slot.name + ".queue")
+            holder = queue.acquire(slot, "holder", False, lambda: False, 1)
+            original_glob = Path.glob
+
+            def release_between_list_and_read(self, pattern):
+                listed = list(original_glob(self, pattern))
+                if listed and self.name == "running":
+                    holder.close()  # the slot is given back at exactly this moment
+                return listed
+
+            Path.glob = release_between_list_and_read
+            try:
+                with store.lock(queue_dir / "scheduler.lock"):
+                    queue._sweep(queue_dir)
+            finally:
+                Path.glob = original_glob
+            self.assertFalse(list((queue_dir / "running").glob("*.json")),
+                             "a released slot leaves no empty or partial record behind")
+
+            # A record whose lock is gone and whose content is unreadable counts as freed.
+            stale = queue._lease(queue_dir, "stale")
+            stale.write_text("{ truncated")
+            with store.lock(queue_dir / "scheduler.lock"):
+                queue._sweep(queue_dir)
+            self.assertFalse(stale.exists())
+
+            # A live holder keeps its slot even while its record cannot be read; the queue
+            # still admits it after the race above.
+            deadline = time.monotonic() + 10
+            keeper = queue.acquire(slot, "keeper", False,
+                                   lambda: time.monotonic() > deadline, 1)
+            try:
+                keeper.path.write_text("{ not json")
+                with store.lock(queue_dir / "scheduler.lock"):
+                    queue._sweep(queue_dir)
+                self.assertTrue(keeper.path.exists(), "a live holder keeps its slot")
+            finally:
+                keeper.close()
+            self.assertFalse(list((queue_dir / "running").glob("*.json")))
+
+    def test_repeated_releases_while_waiters_sweep_stay_safe(self):
+        """Slots given back while several waiter processes sweep never crash them and never
+        wedge the queue: every process exits cleanly and no record is left behind."""
+        from owen import queue, store
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            slot = root / "queue.lock"
+            queue_dir = slot.with_name(slot.name + ".queue")
+            seconds = "3"
+            sweepers = [subprocess.Popen([sys.executable, "-B", "-c", SWEEPER, str(ROOT),
+                                          str(queue_dir), seconds], stderr=subprocess.PIPE)
+                        for _ in range(3)]
+            releaser = subprocess.Popen([sys.executable, "-B", "-c", RELEASER, str(ROOT),
+                                         str(slot), "rel", seconds],
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                out, err = releaser.communicate(timeout=30)
+                self.assertEqual(releaser.returncode, 0, err)
+                self.assertGreaterEqual(int(out), 20, "the releaser must exercise many rounds")
+                for sweeper in sweepers:
+                    sweper_err = sweeper.communicate(timeout=15)[1]
+                    self.assertEqual(sweeper.returncode, 0, sweper_err.decode())
+            finally:
+                for process in [*sweepers, releaser]:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=5)
+            with store.lock(queue_dir / "scheduler.lock"):
+                queue._sweep(queue_dir)
+            self.assertFalse(list((queue_dir / "running").glob("*.json")),
+                             "no slot stays counted as taken after its holder gave it back")
+            self.assertFalse(list((queue_dir / "tickets").glob("*.json")))
 
     def test_limit_is_one_global_value_from_the_production_profile(self):
         from owen import config, queue

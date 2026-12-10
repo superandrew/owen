@@ -70,20 +70,35 @@ def _sweep(directory):
 
     A live holder keeps its lease file locked with the OS, so a lease whose lock can be
     taken belongs to a dead process. Its slot is freed only when the recorded worker
-    children are gone too; while any of them runs, the slot stays taken."""
+    children are gone too; while any of them runs, the slot stays taken.
+
+    Giving a slot back happens outside the scheduler lock, so a listed lease can vanish
+    or be unreadable mid-sweep, and a probe must never recreate its file. Such a record
+    counts as freed — no holder can still hold a lock on it — while a lock that cannot
+    be taken keeps the slot, even if its record cannot be read."""
     for path in (directory / "tickets").glob("*.json"):
-        if not _alive(store.read(path)["pid"]):
-            path.unlink()
+        try:
+            entry = store.read(path)
+        except (FileNotFoundError, ValueError):
+            path.unlink(missing_ok=True)  # the ticket vanished mid-sweep; nothing to drop
+            continue
+        if not _alive(entry["pid"]):
+            path.unlink(missing_ok=True)
     for path in (directory / "running").glob("*.json"):
         try:
-            handle = store.lock(path, nonblocking=True)
+            handle = store.lock(path, nonblocking=True, create=False)
+        except FileNotFoundError:
+            continue  # the holder gave the slot back between the listing and this probe
         except BlockingIOError:
-            continue
+            continue  # a live holder still holds the slot
         handle.close()
-        entry = store.read(path)
+        try:
+            entry = store.read(path)
+        except (FileNotFoundError, ValueError):
+            entry = {}  # the record vanished or was left partial by a dead writer: freed
         if any(_alive(pid) for pid in entry.get("children", [])):
             continue
-        path.unlink()
+        path.unlink(missing_ok=True)
 
 
 def _enroll(directory, task_id, experimental):
@@ -122,8 +137,13 @@ class Slot:
         untrack(self.path, pid)
 
     def close(self):
-        self.handle.close()
+        """Give the slot back: the record disappears before the OS lock is released, so a
+        sweep can never meet a released holder's record and never recreates it. Safe to
+        call more than once."""
         self.path.unlink(missing_ok=True)
+        handle, self.handle = self.handle, None
+        if handle is not None:
+            handle.close()
 
 
 def track(lease, pid):
@@ -224,8 +244,8 @@ def acquire(slot: Path, task_id, experimental=False, cancel=None, limit=1):
                             raise Cancelled("Task cancelled while queued")
                         ticket.unlink()
                     except BaseException:
-                        handle.close()
                         lease.unlink(missing_ok=True)
+                        handle.close()
                         raise
                     granted = True
                     return Slot(lease, handle)
