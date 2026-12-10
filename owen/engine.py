@@ -9,7 +9,7 @@ import time
 import uuid
 
 from . import config, frontier, harnesses, runtimes, store, queue, __version__
-from .process import execute, Cancelled, ExplorationLimit, Limited, StopRequested, TimedOut
+from .process import child_python, execute, pinned_env, Cancelled, ExplorationLimit, Limited, StopRequested, TimedOut
 
 # checkpoint: the worker stopped (budget or request) without a verified patch; work and
 # session are kept and the supervisor decides: continue (optionally with a note) or cancel.
@@ -149,12 +149,15 @@ def _dispatch(folder, task_id, root, experimental, *, background, enqueue, locke
     """Queue a task for a worker process (background) or for an inline work() call (enqueue)."""
     if background:
         with (folder / "engine.log").open("ab") as log:
-            env = os.environ.copy()
-            env["PYTHONPATH"] = str(config.CODE_ROOT)
+            env = pinned_env(config.CODE_ROOT)
 
             def launch():
-                return subprocess.Popen([sys.executable, "-B", "-m", "owen.cli", "_work", task_id,
-                                         "--state", str(root)], env=env, stdin=subprocess.DEVNULL,
+                # The worker runs the launching build: -P and PYTHONPATH keep any owen
+                # package in the working directory from shadowing it, and the task folder
+                # is the neutral working directory.
+                return subprocess.Popen(child_python("-m", "owen.cli", "_work", task_id,
+                                                     "--state", str(root)), env=env, cwd=str(folder),
+                                        stdin=subprocess.DEVNULL,
                                         stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
             try:

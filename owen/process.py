@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import time
 
 class Cancelled(Exception):
@@ -9,6 +10,25 @@ class Cancelled(Exception):
 
 class Limited(Exception):
     pass
+
+
+def child_python(*args):
+    """Interpreter argv for an Owen child process that must run the launching build.
+
+    -P keeps the child's working directory out of sys.path, so an owen package inside
+    that directory (the Owen repository itself or any folder with its own owen package)
+    can never shadow the build that launched it. Pair it with pinned_env()."""
+    return [sys.executable, "-B", "-P", *args]
+
+
+def pinned_env(code_root):
+    """Environment for an Owen child process: PYTHONPATH pins the launcher's code root.
+
+    Together with child_python() the child imports exactly the owen package the launcher
+    imported, so it resolves the same production profile, state folders and queue."""
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(code_root)
+    return env
 
 
 class TimedOut(Limited):

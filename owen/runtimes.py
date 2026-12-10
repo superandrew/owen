@@ -15,7 +15,6 @@ import json
 import os
 import signal
 import subprocess
-import sys
 import time
 import urllib.request
 from pathlib import Path
@@ -23,7 +22,7 @@ from pathlib import Path
 from . import config, store
 from .registry import Model
 from .server import build_command
-from .process import Cancelled, TimedOut
+from .process import Cancelled, TimedOut, child_python, pinned_env
 
 
 def healthy(profile):
@@ -99,10 +98,11 @@ def _ensure_supervisor(directory):
     except BlockingIOError:
         return  # a supervisor already watches this server
     handle.close()
-    env = os.environ.copy()
-    env["PYTHONPATH"] = str(config.CODE_ROOT)
-    subprocess.Popen([sys.executable, "-B", "-m", "owen.cli", "_runtime_watch", str(directory)],
-                     env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    env = pinned_env(config.CODE_ROOT)
+    # Same guarantee as the task worker: the supervisor runs the launching build, never
+    # an owen package found in the working directory.
+    subprocess.Popen(child_python("-m", "owen.cli", "_runtime_watch", str(directory)),
+                     env=env, cwd=str(directory), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
 
 

@@ -104,6 +104,11 @@ different state directories. An explicitly supplied --profile-file is an experim
 it never changes production. Tasks from every state directory share one queue through the
 installed engine; OWEN_QUEUE_LOCK can point tests to another queue.
 
+Background workers and the server supervisors Owen starts always run the same Owen build,
+production profile and queue as the owen command that submitted the task, whatever its working
+directory is: a directory containing its own owen package (for example the Owen repository
+itself) can never shadow the launching build.
+
 ## The run verdict
 
 `owen run` submits the task, waits and ends with a compact JSON verdict instead of the status
