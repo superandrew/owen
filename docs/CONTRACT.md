@@ -169,6 +169,7 @@ For failed tasks, a diagnostic failure_code may be present:
 | setup_failed | Check the failed command and `artifacts.setup_logs` before using the worker. |
 | policy_violation | At a stop the patch touched forbidden paths or the worker committed. |
 | check_timeout | The worker finished; an acceptance check ran past `check_timeout_s`. The candidate patch is kept; fix the check or its budget. |
+| sandbox_unavailable | The worker OS sandbox could not be applied; an infrastructure error — the task never runs unconfined. Check `owen doctor`'s isolation report. |
 | vision_unavailable | Provide the visual requirement in text or use a profile that accepts images. |
 | timeout | Check the logs for the phase that hit its budget (outside the worker phase). |
 | timeout_with_patch | As timeout, with a patch left outside the worker phase; rerun acceptance before use. |
@@ -279,10 +280,23 @@ directly.
 ## Boundaries
 
 The worker receives a clean HOME/configuration directory and no inherited cloud API credentials.
-It retains the project's own instructions. A Git clone and clean configuration are not an OS
-security sandbox: the process executes with the host user's filesystem permissions. Use trusted
-repositories and configured check commands. Existing test changes still require independent review.
-The engine does not claim that code never reaches a supervisor's cloud session.
+It retains the project's own instructions. On macOS the worker phase runs inside an operating-system
+sandbox (`sandbox-exec`, seatbelt): the coding agent and every command it runs can open network
+connections only to the local machine (loopback 127.0.0.1/::1 and this host's own addresses; Unix
+sockets are limited to the task folder), cannot read the user's home — with its credential stores
+(~/.ssh, ~/.aws, ~/.gnupg, ~/.kube, ~/.docker, ~/.netrc, ~/.npmrc) — except Owen's state root and
+the resolved tool paths the worker needs, and cannot write anywhere except the task folder (the
+workspace, the worker home and the per-task temp directory), device nodes and the harness scratch
+area /tmp/opencode that some harnesses use outside TMPDIR. Before each worker launch Owen proves
+the profile compiles and that a write outside the task folder is refused; when the sandbox cannot
+be applied — another platform, no `sandbox-exec`, or enforcement that does not hold — the task
+fails with `sandbox_unavailable` instead of running unconfined. Known limits: seatbelt's `localhost`
+matching also covers addresses assigned to this machine; DNS name resolution can still succeed
+while the connections it would enable are refused; confined processes keep the host user's other
+privileges. Project setup and acceptance checks keep their previous unconfined behaviour (setup may
+need the network), so use trusted repositories and configured check commands. Existing test changes
+still require independent review. The engine does not claim that code never reaches a supervisor's
+cloud session.
 
 No automatic commit, merge or production promotion occurs. Approval and application are separate.
 No product process reads laboratory reports to decide how to execute a task.

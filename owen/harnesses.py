@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 
+from . import sandbox
 from .process import ExplorationLimit, execute
 
 
@@ -178,6 +179,15 @@ def run(profile, prompt, folder, cancel, *, has_changes=None, opencode_version=N
     home.mkdir(exist_ok=True)
     env = environment(home)
     env.update(extra, PWD=str(folder / "workspace"))
+    # The worker phase runs inside the OS sandbox: its temp directory belongs to the task,
+    # and a worker that cannot be confined must fail instead of running unconfined.
+    tmp = folder / "tmp"
+    tmp.mkdir(exist_ok=True)
+    env["TMPDIR"] = str(tmp)
+    tool_names = [profile["harness"]]
+    if profile["harness"] == "command":
+        tool_names.insert(0, cmd[0])
+    cmd = sandbox.wrap(cmd, folder=folder, tool_names=tool_names)
     log = folder / "worker.log"
     exploration_s = profile.get("exploration_timeout_s", 0)
     guard = None

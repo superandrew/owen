@@ -8,7 +8,7 @@ import sys
 import time
 import uuid
 
-from . import config, frontier, harnesses, runtimes, store, queue, __version__
+from . import config, frontier, harnesses, runtimes, sandbox, store, queue, __version__
 from .process import child_python, execute, pinned_env, Cancelled, ExplorationLimit, Limited, StopRequested, TimedOut
 
 # checkpoint: the worker stopped (budget or request) without a verified patch; work and
@@ -520,6 +520,8 @@ def _work(task_id, root=None, run_harness=None):
                 details["failure_code"] = "timeout"
             elif isinstance(exc, ExplorationLimit):
                 details["failure_code"] = "exploration_limit"
+            elif isinstance(exc, sandbox.SandboxUnavailable):
+                details["failure_code"] = "sandbox_unavailable"
             if cancelled or "failure_code" in details:
                 details.update(patch_available=None, empty_diff=None, checks_passed=None)
                 if (folder / "workspace").exists():

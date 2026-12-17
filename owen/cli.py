@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 import time
 
-from . import config, engine, harnesses, monitor, runtimes, store
+from . import config, engine, harnesses, monitor, runtimes, sandbox, store
 
 
 HELP = """Owen: local engine that carries out software tasks and returns a patch for review
@@ -324,7 +324,8 @@ def main(argv=None):
                           "timeout": "Execution time exceeded without a confirmed patch",
                           "timeout_with_patch": "Execution time exceeded outside the worker phase; inspect artifacts.patch and revalidate before use",
                           "check_timeout": "An acceptance check ran past check_timeout_s after the worker finished; the candidate patch is kept",
-                          "policy_violation": "At a stop, the patch touched forbidden paths or the worker committed"
+                          "policy_violation": "At a stop, the patch touched forbidden paths or the worker committed",
+                          "sandbox_unavailable": "The worker OS sandbox could not be applied; the task fails as an infrastructure error instead of running the worker unconfined"
                       },
                       "diagnostics": {
                           "queue_s": "Seconds waiting for the shared execution slot",
@@ -332,13 +333,15 @@ def main(argv=None):
                           "patch_available": "Whether a nonempty patch was confirmed"
                       },
                       "guarantees": ["source unchanged until explicit apply", "frozen inputs",
+                                     "the worker phase runs inside an OS sandbox when one is available; "
+                                     "a task whose sandbox cannot be applied fails instead of running unconfined",
                                      "passing checks does not mean approved", "unknown consumption is null"],
                       "configuration": "One installed default; no model, harness or engine knowledge is required"}
         elif args.action == "doctor":
             profile = config.resolve()
             result = {"executables": harnesses.installed(), "profile": profile,
                       "input_capabilities": {"text": True, "images": False if harnesses.text_only(profile) else None},
-                      "state": str(config.state_root()), "isolation": "git workspace and clean worker configuration; not an OS sandbox"}
+                      "state": str(config.state_root()), "isolation": sandbox.describe()}
         elif args.action == "profiles":
             result = config.resolve()
         elif args.action == "adopt":

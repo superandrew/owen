@@ -25,10 +25,13 @@ import time
 
 timeline, request, workspace = sys.argv[1:4]
 label, _, barrier = json.loads(Path(request).read_text())["goal"].partition("|")
+# The worker runs inside the OS sandbox: the only writable place is its own task folder,
+# so each task keeps its timeline there and the test merges them by timestamp.
+timeline = Path(workspace).parent / "timeline"
 def note(state):
     fd = os.open(timeline, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
     try:
-        os.write(fd, f"{state} {label}\\n".encode())
+        os.write(fd, f"{time.monotonic():.6f} {state} {label}\\n".encode())
     finally:
         os.close(fd)
 note("start")
@@ -41,6 +44,16 @@ print("OWEN_RESULT", json.dumps({"summary": "Fixture edit", "questions": []}))
 time.sleep(0.1)
 note("end")
 '''
+
+
+def merged_rows(state):
+    """Every task's sandbox-written timeline, merged into one globally ordered sequence."""
+    entries = []
+    for path in Path(state).glob("tasks/*/timeline"):
+        for line in path.read_text().splitlines():
+            stamp, _, rest = line.partition(" ")
+            entries.append((float(stamp), rest))
+    return [rest for _, rest in sorted(entries)]
 
 
 def fixture_profile(limit=None):
@@ -80,7 +93,7 @@ def verify_queue(entry):
             return json.loads(process.stdout)
 
         def rows():
-            return timeline.read_text().splitlines() if timeline.exists() else []
+            return merged_rows(state)
 
         def until(check, timeout=15):
             deadline = time.monotonic() + timeout
@@ -182,7 +195,7 @@ def verify_concurrent_queue(entry):
             return json.loads(process.stdout)
 
         def rows():
-            return timeline.read_text().splitlines() if timeline.exists() else []
+            return merged_rows(state)
 
         def until(check, timeout=15):
             deadline = time.monotonic() + timeout
@@ -268,7 +281,7 @@ def verify_production_limit(entry):
             return json.loads(process.stdout)
 
         def rows():
-            return timeline.read_text().splitlines() if timeline.exists() else []
+            return merged_rows(state)
 
         def until(check, timeout=15):
             deadline = time.monotonic() + timeout
